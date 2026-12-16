@@ -14,23 +14,43 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Install pinned toolchain
+        id: toolchain
         run: rustup toolchain install
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
-      - run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+      - name: Validate committed lockfile
+        id: lock
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          if ! cargo metadata --locked --format-version 1 >/dev/null; then
+            echo "Committed lockfile or dependency resolution failed."
+            echo "Diagnostic candidate only; the quality gate still fails."
+            cargo generate-lockfile && cat Cargo.lock
+            git restore -- Cargo.lock
+            exit 1
+          fi
+      - name: Clippy
+        if: ${{ !cancelled() && steps.lock.outcome == 'success' }}
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        if: ${{ !cancelled() && steps.lock.outcome == 'success' }}
+        run: cargo test --locked
+      - name: Release build
+        id: release
+        if: ${{ !cancelled() && steps.lock.outcome == 'success' }}
+        run: cargo build --release --locked --target x86_64-unknown-linux-gnu
       - name: Record release footprint
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
         run: |
           rustc -vV
           binary=target/x86_64-unknown-linux-gnu/release/firewizz
           bytes=$(stat -c %s "$binary")
-          printf '### M1 binary baseline\n\nTarget: x86_64-unknown-linux-gnu\n\nStripped executable: %s bytes\n' "$bytes" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Release binary footprint\n\nTarget: x86_64-unknown-linux-gnu\n\nStripped executable: %s bytes\n' "$bytes" >> "$GITHUB_STEP_SUMMARY"
           printf 'Binary size: %s bytes\n' "$bytes"
           "$binary" --version
   dependencies:
