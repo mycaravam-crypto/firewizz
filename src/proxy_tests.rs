@@ -473,3 +473,63 @@ async fn stalled_response_is_interrupted_and_logged() {
     assert!(events.iter().any(|e| e["reason"] == "response_interrupted"));
     stalled.abort();
 }
+
+#[tokio::test]
+async fn saturated_connections_are_bounded_and_admission_recovers() {
+    let backend = Backend::start().await;
+    let limits = Limits {
+        connections: 1,
+        header_timeout: Duration::from_secs(3),
+        ..Limits::default()
+    };
+    let proxy = Running::start(backend.address, Mode::Enforce, limits).await;
+    let mut held = TcpStream::connect(proxy.address).await.unwrap();
+    held.write_all(b"GET /items/a HTTP/1.1\r\n").await.unwrap();
+    // TCP accept is asynchronous. Wait for a rejected connection, which
+    // demonstrates that the single admission permit is occupied.
+    let mut rejected = false;
+    for _ in 0..20 {
+        let mut extra = TcpStream::connect(proxy.address).await.unwrap();
+        let mut byte = [0; 1];
+        if matches!(
+            timeout(Duration::from_millis(50), extra.read(&mut byte)).await,
+            Ok(Ok(0) | Err(_))
+        ) {
+            rejected = true;
+            break;
+        }
+    }
+    assert!(rejected);
+    assert_eq!(backend.accepted(), 0);
+    held.write_all(b"Host: public.test\r\n\r\n").await.unwrap();
+    let mut response = Vec::new();
+    timeout(Duration::from_secs(2), held.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_status(&response, 200);
+    let events = proxy.stop().await;
+    assert_eq!(backend.accepted(), 1);
+    assert!(events.iter().any(|e| e["reason"] == "connection_limit"));
+}
+
+#[tokio::test]
+async fn shutdown_aborts_incomplete_requests_at_drain_deadline() {
+    let backend = Backend::start().await;
+    let limits = Limits {
+        header_timeout: Duration::from_secs(5),
+        shutdown_timeout: Duration::from_millis(150),
+        ..Limits::default()
+    };
+    let proxy = Running::start(backend.address, Mode::Enforce, limits).await;
+    let mut socket = TcpStream::connect(proxy.address).await.unwrap();
+    socket
+        .write_all(b"GET /items/a HTTP/1.1\r\n")
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let events = proxy.stop().await;
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(backend.accepted(), 0);
+    assert!(events.iter().any(|e| e["kind"] == "shutdown"));
+}
