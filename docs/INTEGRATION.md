@@ -47,6 +47,30 @@ What the first integration needed, all in the backend ([shifty#190](https://gith
 - Query values must be unreserved tokens. Dates and UUIDs are fine; values containing spaces, colons or commas are not. Make clients drop empty filters (`teamId: value || undefined` in axios) instead of sending `teamId=`.
 - A client that posts `{}` to an endpoint that declares no body is blocked in enforce mode (`invalid_request`); observe mode forwards it and logs `would_block`. The first integration's token refresh did this, which would have logged every user out after one access-token lifetime. Send no body instead.
 
+## Reverse proxy and client addresses
+
+Without configuration, Firewizz removes every forwarding header, so the backend's audit log and rate limits see only Firewizz's address, and Firewizz's events carry no client. Set `trusted_proxy = "truncated"` (or `"full"`) to pass the reverse proxy's validated `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` on and to log the client ([PROXY.md](PROXY.md#trusted-proxy-setting), [#38](https://github.com/mycaravam-crypto/firewizz/issues/38)). The setting trusts every peer, so the proxy must be Firewizz's only client, and the proxy must overwrite, not append to, what a client sends.
+
+**Caddy.** The default `reverse_proxy firewizz:8080` is enough: it sets all three headers and ignores client-supplied values unless you configure Caddy's own `trusted_proxies` (only do that if another proxy sits in front of Caddy).
+
+**nginx.** Overwrite the headers explicitly, and use HTTP/1.1 to the upstream; nginx defaults to HTTP/1.0, which Firewizz rejects:
+
+```nginx
+location /api/ {
+    proxy_pass http://firewizz:8080;
+    proxy_http_version 1.1;
+    proxy_set_header X-Forwarded-For $remote_addr;  # not $proxy_add_x_forwarded_for, which keeps client values
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+}
+```
+
+If nginx itself sits behind a load balancer, set `$remote_addr` to the real client with the `real_ip` module first.
+
+**Backend.** Let the framework read the headers only from Firewizz. In ASP.NET Core, enable `ForwardedHeadersMiddleware` for `XForwardedFor | XForwardedProto | XForwardedHost` and add Firewizz's network to `KnownNetworks` (by default only loopback is trusted), so `HttpContext.Connection.RemoteIpAddress` becomes the client.
+
+**Events.** Request events then carry `client`; fail2ban or the proxy can ban by it, for example on repeated `block` decisions. Use `"truncated"` (IPv4 /24, IPv6 /48) when logs must not hold full addresses; the backend still receives the full one.
+
 ## For the next integration
 
 - Record the per-construct counts in the issue, as #24 did. Counts show whether a change belongs in Firewizz or in the backend.

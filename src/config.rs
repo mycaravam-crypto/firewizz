@@ -1,4 +1,5 @@
 //! Read-only local configuration and reproducible policy identity.
+use crate::forwarding::ClientIdentity;
 use crate::input::MAX_DOCUMENT;
 use crate::policy::{Policy, PolicyError};
 use http::Uri;
@@ -31,6 +32,8 @@ struct FileConfig {
     policy: String,
     #[serde(default)]
     mode: Mode,
+    #[serde(default)]
+    trusted_proxy: Option<ClientIdentity>,
 }
 
 #[derive(Debug)]
@@ -39,6 +42,7 @@ pub struct Config {
     upstream: String,
     policy: String,
     mode: Mode,
+    trusted_proxy: Option<ClientIdentity>,
 }
 
 #[derive(Debug)]
@@ -71,7 +75,7 @@ impl Config {
             .map_err(|_| CheckError::InvalidConfig("expected UTF-8 TOML"))?;
         let source: FileConfig = toml::from_str(text).map_err(|_| {
             CheckError::InvalidConfig(
-                "expected listen, upstream, policy and optional mode; unknown fields forbidden",
+                "expected listen, upstream, policy, optional mode and trusted_proxy; unknown fields forbidden",
             )
         })?;
         let listen: SocketAddr = source
@@ -92,6 +96,7 @@ impl Config {
             upstream,
             policy: source.policy,
             mode: source.mode,
+            trusted_proxy: source.trusted_proxy,
         })
     }
 
@@ -107,25 +112,37 @@ impl Config {
         self.mode
     }
 
+    /// Set when the proxy's forwarding headers are trusted; the client
+    /// identifier form for events.
+    pub fn trusted_proxy(&self) -> Option<ClientIdentity> {
+        self.trusted_proxy
+    }
+
     pub fn policy_path(&self) -> &Path {
         Path::new(&self.policy)
     }
 
-    /// Listener, upstream and mode take effect only at startup; a reload may
-    /// change only the policy.
+    /// Listener, upstream, mode and the trusted proxy setting take effect only at
+    /// startup; a reload may change only the policy.
     pub fn same_startup_settings(&self, other: &Self) -> bool {
-        self.listen == other.listen && self.upstream == other.upstream && self.mode == other.mode
+        self.listen == other.listen
+            && self.upstream == other.upstream
+            && self.mode == other.mode
+            && self.trusted_proxy == other.trusted_proxy
     }
 
     fn digest(&self, spec: &[u8]) -> [u8; 32] {
         let listen = self.listen.to_string();
+        let trusted = self.trusted_proxy.map_or("", ClientIdentity::name);
         let mut hash = Sha256::new();
-        hash.update(b"firewizz-policy-v1\0");
+        // v2 added trusted_proxy.
+        hash.update(b"firewizz-policy-v2\0");
         for field in [
             listen.as_bytes(),
             self.upstream.as_bytes(),
             self.policy.as_bytes(),
             mode_name(self.mode).as_bytes(),
+            trusted.as_bytes(),
             spec,
         ] {
             // Length framing makes distinct config/spec concatenations unambiguous.
@@ -264,6 +281,9 @@ policy = "openapi.yaml"
             format!("{VALID}\nunknown = true"),
             format!("{VALID}\nmode = 'other'"),
             format!("{VALID}\npolicy = 'another.yaml'"),
+            format!("{VALID}\ntrusted_proxy = 'yes'"),
+            format!("{VALID}\ntrusted_proxy = true"),
+            format!("{VALID}\ntrusted_proxies = ['10.0.0.0/8']"),
         ] {
             assert!(Config::parse(config.as_bytes()).is_err());
         }
@@ -279,6 +299,14 @@ policy = "openapi.yaml"
         assert_ne!(config.digest(b"a"), config.digest(b"b"));
         assert_ne!(config.digest(b"a"), observe.digest(b"a"));
         assert_eq!(observe.mode(), Mode::Observe);
+        let full = Config::parse(format!("{VALID}\ntrusted_proxy = 'full'").as_bytes()).unwrap();
+        let truncated =
+            Config::parse(format!("{VALID}\ntrusted_proxy = 'truncated'").as_bytes()).unwrap();
+        assert_eq!(config.trusted_proxy(), None);
+        assert_eq!(full.trusted_proxy(), Some(ClientIdentity::Full));
+        assert_eq!(truncated.trusted_proxy(), Some(ClientIdentity::Truncated));
+        assert_ne!(config.digest(b"a"), full.digest(b"a"));
+        assert_ne!(full.digest(b"a"), truncated.digest(b"a"));
     }
 
     #[test]
@@ -290,6 +318,7 @@ policy = "openapi.yaml"
             VALID.replace("0.0.0.0:8080", "0.0.0.0:8081"),
             VALID.replace("http://API:8080", "http://other:8080"),
             format!("{VALID}\nmode = 'observe'"),
+            format!("{VALID}\ntrusted_proxy = 'full'"),
         ] {
             let changed = Config::parse(changed.as_bytes()).unwrap();
             assert!(!config.same_startup_settings(&changed));

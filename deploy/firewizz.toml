@@ -1,3 +1,6 @@
 listen = "0.0.0.0:8080"
 upstream = "http://api:8080"
 policy = "/etc/firewizz/openapi.yaml"
+# Caddy is the only client (see compose.yaml): trust its X-Forwarded-* headers
+# and log client addresses truncated to their network.
+trusted_proxy = "truncated"
