@@ -1,4 +1,5 @@
 //! Immutable OpenAPI request policy. No network access or side effects.
+use crate::gate::{self, ApiMethod};
 use crate::input::{self, InputError};
 use crate::parameters::Parameters;
 use crate::route::{Route, compile_routes, match_route};
@@ -16,6 +17,8 @@ pub struct Operation {
     template: String,
     parameters: Parameters,
     body: Option<RequestBody>,
+    /// Transport-side identity, checked again against the forwarded request.
+    gate: gate::Operation,
 }
 
 impl Operation {
@@ -25,6 +28,10 @@ impl Operation {
 
     pub fn template(&self) -> &str {
         &self.template
+    }
+
+    pub(crate) fn gate(&self) -> &gate::Operation {
+        &self.gate
     }
 }
 
@@ -218,11 +225,15 @@ impl Policy {
                 };
                 let method = Method::from_bytes(method.to_ascii_uppercase().as_bytes())
                     .map_err(|_| CompileError::new(&location, "invalid method"))?;
+                let gate = ApiMethod::parse(&method)
+                    .and_then(|api| gate::Operation::new(api, template).ok())
+                    .ok_or_else(|| CompileError::new(&location, "invalid operation"))?;
                 entries.push(Operation {
                     method,
                     template: template.clone(),
                     parameters,
                     body,
+                    gate,
                 });
             }
             if entries.is_empty() {

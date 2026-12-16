@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Requires the integrated real serve command. Never substitutes a test policy.
+# Runs the real serve command and mounted policy. Never substitutes a test policy.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../deploy"
 export COMPOSE_PROJECT_NAME="firewizz-smoke-$$"

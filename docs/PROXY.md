@@ -1,6 +1,6 @@
 # Reverse proxy and operational events
 
-Status: M3/M4 implementation submitted for verification. M2 (strict compiled OpenAPI policy, configuration and digest) is merged, but it does not implement RequestPolicy yet. The library transport still runs against a test-only policy fixture. The CLI must not expose a listener until the integration gate below is met. This document describes the implementation, not a production-ready release.
+Status: development. `firewizz serve` runs this transport with the compiled M2 policy (`enforcement::CompiledPolicy`), the configured mode and the real policy digest. This document describes the implementation, not a production-ready release.
 
 ## Request lifecycle
 
@@ -70,11 +70,11 @@ The writer uses a bounded nonblocking queue. Full or failed queues drop and coun
 
 Unit tests exercise mode decisions, inconsistent policy results, header checks, raw framing, event format and writer backpressure/failure. Loopback integration fixtures exercise valid forwarding, full chunked-body validation/reframing, zero upstream connections for denials, malformed requests, observe boundaries, limits, timeouts, upstream failure and response interruption.
 
-The test-only FixturePolicy is not the OpenAPI compiler. Before enabling serve in the executable:
-- merge M2's strict compiler, configuration and real policy digest;
-- implement RequestPolicy for its immutable compiled policy and test the actual end-to-end OpenAPI contract;
-- verify all locked quality gates, dependency licenses and the real transport fixtures;
-- verify remaining connection saturation, signal and drain acceptance criteria and benchmark the one-request connection decision;
-- retain the M5/M6 production-readiness gates.
+Transport edge cases use a test-only FixturePolicy. The compiled example policy is exercised separately over loopback: conforming requests are forwarded, every denial opens zero upstream connections, and observe mode forwards only body schema violations. Process tests check that `serve` exits with code 3 before binding when the policy is invalid, exits with code 1 when the listener cannot be bound, and stops cleanly on SIGTERM with startup, ready, request, shutdown and dropped_events records.
+
+Remaining before release ([#3](https://github.com/mycaravam-crypto/firewizz/issues/3), [#4](https://github.com/mycaravam-crypto/firewizz/issues/4)):
+- a trusted forwarding contract (currently all forwarding metadata is stripped);
+- a benchmark of the one-request-per-connection decision;
+- the M5/M6 production-readiness gates.
 
 No production traffic should be routed to this draft.

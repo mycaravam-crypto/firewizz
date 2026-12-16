@@ -1,6 +1,6 @@
 # Deployment verification
 
-Development fixture, not a released image. Requires M2 and the actual serve command. No permissive test policy is used by the container.
+Development fixture, not a released image. The container runs `firewizz serve` with the mounted policy; no permissive test policy is used.
 
 Run on Linux x86-64 with Docker Compose and curl:
 

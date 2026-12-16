@@ -8,14 +8,15 @@ fn invoke(args: &[&str]) -> Output {
 }
 
 #[test]
-fn help_is_explicit_about_missing_enforcement() {
+fn help_lists_commands_and_development_status() {
     for args in [&[][..], &["--help"][..], &["-h"][..]] {
         let output = invoke(args);
         assert_eq!(output.status.code(), Some(0));
         assert!(output.stderr.is_empty());
         let stdout = String::from_utf8(output.stdout).expect("UTF-8 help");
         assert!(stdout.contains("Usage: firewizz"));
-        assert!(stdout.contains("No firewall or network listener"));
+        assert!(stdout.contains("serve [--config <path>]"));
+        assert!(stdout.contains("not production ready"));
     }
 }
 
@@ -35,7 +36,9 @@ fn version_matches_package() {
 #[test]
 fn unsupported_arguments_are_usage_errors() {
     for args in [
-        &["serve"][..],
+        &["serve", "--config"][..],
+        &["serve", "--unknown"][..],
+        &["serve", "--config", "x", "extra"][..],
         &["check", "--config"][..],
         &["check", "--unknown"][..],
         &["check", "--config", "x", "extra"][..],

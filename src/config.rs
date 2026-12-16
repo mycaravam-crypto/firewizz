@@ -13,20 +13,13 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_CONFIG: &str = "/etc/firewizz/firewizz.toml";
 const MAX_CONFIG: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    #[default]
-    Enforce,
-    Observe,
-}
+pub use crate::gate::Mode;
 
-impl Mode {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Enforce => "enforce",
-            Self::Observe => "observe",
-        }
+/// Stable digest input; must not follow serde renames implicitly.
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Enforce => "enforce",
+        Mode::Observe => "observe",
     }
 }
 
@@ -126,7 +119,7 @@ impl Config {
             listen.as_bytes(),
             self.upstream.as_bytes(),
             self.policy.as_bytes(),
-            self.mode.name().as_bytes(),
+            mode_name(self.mode).as_bytes(),
             spec,
         ] {
             // Length framing makes distinct config/spec concatenations unambiguous.

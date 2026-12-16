@@ -1,6 +1,6 @@
 # Strict OpenAPI request policy
 
-Status: M2 implemented and verified in CI ([#2](https://github.com/mycaravam-crypto/firewizz/issues/2)). The offline compiler and check command do not start a network listener. Integration with the reverse proxy ([#3](https://github.com/mycaravam-crypto/firewizz/issues/3)) and the M5/M6 release gates are still required.
+Status: M2 implemented and verified in CI ([#2](https://github.com/mycaravam-crypto/firewizz/issues/2)). The offline compiler and check command do not start a network listener; `firewizz serve` enforces the same compiled policy (see [PROXY.md](PROXY.md)). The M5/M6 release gates are still required.
 
 Firewizz intentionally implements a strict subset of OpenAPI 3.0.x, not a general OpenAPI validator. The compiler refuses unsupported request-relevant features rather than interpreting them permissively. Adapt your actual backend contract to the supported profile and verify parser consistency before enabling enforcement.
 
@@ -92,7 +92,7 @@ All limits are provisional fixed safety bounds, not measured throughput or memor
 
 ## Validation and M3/M4 integration contract
 
-Use CheckedPolicy::load before binding a listener; it returns typed configuration, an immutable Policy and its digest. The policy exposes its declared operations and validates a complete normalized request representation (method, raw path/query, end-to-end headers and bounded body). The result identifies a policy-defined operation and typed reason. Only Allow permits forwarding in enforce mode. M4 may treat BodySchemaViolation as would_block in explicitly selected observe mode, because it is returned only after all other checks and strict JSON parsing pass. Missing/unexpected body, invalid JSON, method, parameter or media errors, and all limits remain blocking. Transport framing, connection deadlines, client authority and hop-by-hop fields remain M3 responsibilities.
+Use CheckedPolicy::load before binding a listener; it returns typed configuration, an immutable Policy and its digest. The policy exposes its declared operations and validates a complete normalized request representation (method, raw path/query, end-to-end headers and bounded body). The result identifies a policy-defined operation and typed reason. Only Allow permits forwarding in enforce mode. M4 may treat BodySchemaViolation as would_block in explicitly selected observe mode, because it is returned only after all other checks and strict JSON parsing pass. Missing/unexpected body, invalid JSON, method, parameter or media errors, and all limits remain blocking. In events, a missing or unexpected body is reported as invalid_request and a policy-side size limit as validation_limit. Transport framing, connection deadlines, client authority and hop-by-hop fields remain M3 responsibilities.
 
 The backend still owns authentication, authorization, tenant isolation, method semantics and business rules. It must not be directly exposed. Policy conformance does not guarantee safe arbitrary string contents.
 

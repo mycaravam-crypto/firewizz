@@ -2,7 +2,7 @@
 
 A small, self-hosted API firewall written in Rust. Firewizz is designed to enforce an explicit OpenAPI request allowlist in front of a REST API. Requests that do not conform to the active policy are rejected before reaching the backend.
 
-**Status:** M2 offline policy compiler and the M3/M4 library transport are merged; the CLI does not yet start a listener, and the transport is not yet wired to the compiled policy. Not production ready until M5 security and M6 deployment gates pass. This is a request-allowlist reverse proxy, not a general-purpose WAF.
+**Status:** development. `firewizz serve` enforces the compiled OpenAPI policy in a fixed-upstream HTTP/1.1 proxy and logs JSONL events. Not production ready until M5 security and M6 deployment gates pass. This is a request-allowlist reverse proxy, not a general-purpose WAF.
 
 ## Goals
 
@@ -23,6 +23,8 @@ The backend must not be reachable through a path that bypasses Firewizz. Authent
 
 The first release targets HTTP/1.1 REST traffic, OpenAPI 3.0.x and a documented JSON request subset. Unsupported policy constructs must be rejected, not silently ignored.
 
+New here? Follow the [quick start](docs/QUICKSTART.md) to run Firewizz locally in front of a test backend.
+
 ## Check a local policy
 
 ```sh
@@ -30,6 +32,14 @@ cargo run --locked -- check --config examples/firewizz.toml
 ```
 
 Provide the API's OpenAPI 3.0.x document and the three-key TOML configuration. See the [strict supported policy profile](docs/POLICY.md) before adapting an existing contract. The check is offline and reports the compiled operation count and policy digest. No listener is started.
+
+## Serve
+
+```sh
+cargo run --locked -- serve --config examples/firewizz.toml
+```
+
+`serve` loads and compiles the same configuration and policy as `check`, and only then binds the configured listener. It forwards a request to the fixed upstream only after the complete request passes the policy, and writes one JSONL event per line to stdout (see [PROXY.md](docs/PROXY.md)). SIGTERM or Ctrl-C stops accepting connections and drains in-flight requests within a bounded deadline. Run it behind a TLS terminator and keep the backend unreachable except through Firewizz.
 
 ## Development baseline
 
@@ -46,19 +56,20 @@ cargo deny check
 wc -c < target/x86_64-unknown-linux-gnu/release/firewizz
 ```
 
-Install cargo-deny separately for the dependency check. CI records the stripped release executable size in its job summary. M1 baseline: 294,720 bytes for x86_64-unknown-linux-gnu with rustc 1.100.1 (CI on ubuntu-24.04, reproduced locally). M2 (offline check with the Draft 4 validator, YAML, TOML and SHA-256): 6,236,488 bytes with the same target and toolchain (CI on ubuntu-24.04). Most of the increase comes from the schema validator's regex and Unicode dependencies; reducing it is tracked under the M5 footprint budget ([#5](https://github.com/mycaravam-crypto/firewizz/issues/5)). Release uses LTO, one codegen unit and stripping; panic behavior remains the default until M3.
+Install cargo-deny separately for the dependency check. CI records the stripped release executable size in its job summary. M1 baseline: 294,720 bytes for x86_64-unknown-linux-gnu with rustc 1.100.1 (CI on ubuntu-24.04, reproduced locally). M2 (offline check with the Draft 4 validator, YAML, TOML and SHA-256): 6,236,488 bytes with the same target and toolchain (CI on ubuntu-24.04). With `serve` (Hyper and Tokio linked in): 6,977,152 bytes, measured locally. Most of the increase comes from the schema validator's regex and Unicode dependencies; reducing it is tracked under the M5 footprint budget ([#5](https://github.com/mycaravam-crypto/firewizz/issues/5)). Release uses LTO, one codegen unit and stripping; panic behavior remains the default until M3.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Success (help/version, check, or no arguments) |
-| 1 | Reserved for runtime failure |
+| 0 | Success (help/version, check, no arguments, or serve stopped by a signal) |
+| 1 | Runtime failure (for example the listener cannot be bound, or events could not be written) |
 | 2 | Invalid CLI arguments |
 | 3 | Invalid or unreadable configuration or policy |
 
-Help, version and check success go to stdout; errors and configuration warnings go to stderr. Serve is not implemented yet.
+Help, version, check success and serve events go to stdout; errors and configuration warnings go to stderr.
 
 ## Documentation
 
+- [Quick start](docs/QUICKSTART.md)
 - [Engineering plan and scope](PLAN.md)
 - [Architecture and runtime contract](docs/ARCHITECTURE.md)
 - [Strict OpenAPI policy and offline check](docs/POLICY.md)

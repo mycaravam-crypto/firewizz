@@ -3,9 +3,9 @@
 use crate::route::{Route, RouteError, match_route};
 use bytes::Bytes;
 use http::{Method, Request};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     #[default]
@@ -94,6 +94,8 @@ pub enum PolicyRejection {
     InvalidParameter,
     InvalidMediaType,
     InvalidJson,
+    /// Missing or unexpected body for the matched operation.
+    InvalidRequest,
     ValidationLimit,
     Internal,
 }
@@ -163,6 +165,7 @@ impl From<PolicyRejection> for Reason {
             PolicyRejection::InvalidParameter => Self::InvalidParameter,
             PolicyRejection::InvalidMediaType => Self::InvalidMediaType,
             PolicyRejection::InvalidJson => Self::InvalidJson,
+            PolicyRejection::InvalidRequest => Self::InvalidRequest,
             PolicyRejection::ValidationLimit => Self::ValidationLimit,
             PolicyRejection::Internal => Self::PolicyFailure,
         }
@@ -236,6 +239,7 @@ mod tests {
                 PolicyRejection::InvalidParameter,
                 PolicyRejection::InvalidMediaType,
                 PolicyRejection::InvalidJson,
+                PolicyRejection::InvalidRequest,
                 PolicyRejection::ValidationLimit,
                 PolicyRejection::Internal,
             ] {
