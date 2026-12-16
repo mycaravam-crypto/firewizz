@@ -3,7 +3,12 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../deploy"
 export COMPOSE_PROJECT_NAME="firewizz-smoke-$$"
-cleanup() { docker compose down --volumes --remove-orphans; }
+cleanup() {
+  status=$?
+  if [[ "$status" != 0 ]]; then docker compose logs --no-color >&2 || true; fi
+  docker compose down --volumes --remove-orphans || true
+  exit "$status"
+}
 trap cleanup EXIT
 docker compose config --quiet
 docker compose build firewizz
@@ -19,10 +24,20 @@ done
 code() { curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "$@"; }
 [[ "$(code -H 'Content-Type: application/json' --data '{"name":"ok"}' "$url/items")" == 200 ]]
 before=$(docker compose logs --no-color api | grep -c 'received POST')
+[[ "$before" == 1 ]]
 [[ "$(code -H 'Content-Type: application/json' --data '{"name":""}' "$url/items")" == 400 ]]
 [[ "$(code "$url/unknown")" == 404 ]]
 after=$(docker compose logs --no-color api | grep -c 'received POST')
 [[ "$before" == "$after" ]]
+# Neither the API nor Firewizz may publish host ports.
+for service in api firewizz; do
+  id=$(docker compose ps -q "$service")
+  [[ -n "$id" ]]
+  [[ "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$id")" == 0 ]]
+done
+id=$(docker compose ps -q firewizz)
+[[ "$(docker inspect --format '{{.Config.User}}' "$id")" == "65532:65532" ]]
+[[ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$id")" == true ]]
 docker compose stop api
 [[ "$(code "$url/health")" == 502 ]]
 docker compose stop firewizz
