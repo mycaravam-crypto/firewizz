@@ -295,6 +295,14 @@ impl Policy {
         self.operations.iter().flatten()
     }
 
+    pub fn declared_cookie_names(&self) -> Vec<String> {
+        let names: std::collections::BTreeSet<_> = self
+            .operations()
+            .flat_map(|operation| operation.parameters.cookie_names())
+            .collect();
+        names.into_iter().collect()
+    }
+
     pub fn declares_security(&self) -> bool {
         self.declares_security
     }
