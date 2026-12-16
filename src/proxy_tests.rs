@@ -13,6 +13,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+#[test]
+fn enforce_cookie_filter_keeps_only_declared_names() {
+    let mut headers = HeaderMap::new();
+    headers.insert("cookie", "session=abc; tracking=xyz; theme=dark".parse().unwrap());
+    filter_cookies(&mut headers, &["session".to_owned(), "theme".to_owned()]);
+    assert_eq!(headers.get("cookie").unwrap(), "session=abc; theme=dark");
+    filter_cookies(&mut headers, &[]);
+    assert!(!headers.contains_key("cookie"));
+}
+
 struct FixturePolicy {
     get: Operation,
     post: Operation,
