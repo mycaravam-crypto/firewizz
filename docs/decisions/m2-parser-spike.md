@@ -1,6 +1,6 @@
 # M2.1: parser and validator spike
 
-Status: experiment executed; results recorded below. This is not a production dependency decision.
+Status: compatibility experiment passed. Raw parsing is preferred; production adoption remains subject to strict profile and dependency checks.
 
 ## Candidates
 
@@ -27,7 +27,7 @@ The probe checks a closed JSON object, default YAML 1.1 scalar coercion versus s
 
 ## Results (2026-12-16)
 
-Run of `bash tools/policy-spike.sh` on x86_64-unknown-linux-gnu, rustc 1.100.1, release profile from Cargo.toml. All assertions passed. Dependency counts are unique `cargo tree` entries including the probe crate itself; lockfiles were freshly resolved on the run date.
+The `Policy spike` workflow runs `bash tools/policy-spike.sh` on every pull request that changes it (Ubuntu 24.04, x86_64-unknown-linux-gnu, pinned rustc 1.100.1, stripped LTO build); its job log contains the resolved lockfiles and licence metadata. All assertions passed. Dependency counts are unique `cargo tree` entries including the probe crate itself, not a production SBOM; lockfiles are freshly resolved on each run, so sizes can drift slightly.
 
 | Candidate | Composition | Dependency entries | Binary (bytes) | Delta from M1 (294,720) |
 |---|---|---|---|---|
