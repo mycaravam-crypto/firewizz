@@ -218,7 +218,11 @@ fn strip_forwarding_headers(headers: &mut HeaderMap) {
     let names: Vec<_> = headers
         .keys()
         .filter(|name| {
+            // Proxy-chain metadata (Via is added by Caddy, among others) is
+            // untrusted until a forwarding contract exists, and would otherwise
+            // be denied as an undeclared application header.
             name.as_str() == "forwarded"
+                || name.as_str() == "via"
                 || name.as_str() == "x-real-ip"
                 || name.as_str().starts_with("x-forwarded-")
         })
