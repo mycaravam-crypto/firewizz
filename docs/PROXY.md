@@ -36,7 +36,7 @@ One request per client connection and one upstream connection per forwarded requ
 
 Enforce is the default mode. Observe mode is a deliberate non-enforcing choice only for a body schema violation on an otherwise completely valid operation. Malformed JSON, invalid parameters, media types, unknown routes, undeclared methods, invalid framing, limits and internal failures still block. M2 must strictly parse JSON (including duplicate-key rejection) before returning a body-schema violation; the gate does not supply that parser itself.
 
-Only the policy-defined operation template is logged; unknown or inconsistent operations use unmatched. Credentials remain the backend's responsibility. The initial adapter strips all Forwarded, X-Forwarded-* and X-Real-IP headers, including those from a reverse proxy, until a trusted forwarding contract is implemented and tested. The upstream Host is rewritten to the configured authority. Use a private backend network and never configure a bypass.
+Only the policy-defined operation template is logged; unknown or inconsistent operations use unmatched. Credentials remain the backend's responsibility. The initial adapter strips all Forwarded, Via, X-Forwarded-* and X-Real-IP headers, including those from a reverse proxy, until a trusted forwarding contract is implemented and tested. The upstream Host is rewritten to the configured authority. Use a private backend network and never configure a bypass.
 
 ## Rejection behavior
 

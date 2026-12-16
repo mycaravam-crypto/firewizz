@@ -249,7 +249,7 @@ fn json_post(body: &str) -> Vec<u8> {
 async fn valid_request_preserves_target_and_removes_untrusted_transport_headers() {
     let backend = Backend::start().await;
     let proxy = Running::start(backend.address, Mode::Enforce, Limits::default()).await;
-    let request = b"GET /items/sensitive-id?limit=1 HTTP/1.1\r\nHost: public.test\r\nAuthorization: secret-token\r\nForwarded: for=secret-value\r\nX-Forwarded-Host: untrusted.test\r\nConnection: x-transient\r\nX-Transient: remove\r\n\r\n";
+    let request = b"GET /items/sensitive-id?limit=1 HTTP/1.1\r\nHost: public.test\r\nAuthorization: secret-token\r\nForwarded: for=secret-value\r\nX-Forwarded-Host: untrusted.test\r\nVia: 1.1 untrusted-proxy\r\nConnection: x-transient\r\nX-Transient: remove\r\n\r\n";
     let response = exchange(proxy.address, request).await;
     assert_status(&response, 200);
     assert!(response.ends_with(b"backend response"));
@@ -264,7 +264,7 @@ async fn valid_request_preserves_target_and_removes_untrusted_transport_headers(
             backend.address.to_string()
         );
         assert_eq!(seen.headers["authorization"], "secret-token");
-        for name in ["forwarded", "x-forwarded-host", "x-transient"] {
+        for name in ["forwarded", "x-forwarded-host", "via", "x-transient"] {
             assert!(!seen.headers.contains_key(name), "{name}");
         }
     }
@@ -668,4 +668,23 @@ async fn compiled_policy_observe_mode_forwards_only_schema_violations() {
         decisions,
         ["would_block", "block", "block", "block"].map(|d| json!(d))
     );
+}
+
+#[tokio::test]
+async fn compiled_policy_accepts_requests_relayed_by_a_reverse_proxy() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+    )
+    .await;
+    // Headers a typical TLS-terminating reverse proxy (here: Caddy) adds.
+    let relayed = b"GET /api/health HTTP/1.1\r\nHost: public.test\r\nUser-Agent: curl/8\r\nAccept: */*\r\nAccept-Encoding: gzip\r\nVia: 1.1 Caddy\r\nX-Forwarded-For: 192.0.2.1\r\nX-Forwarded-Host: public.test\r\nX-Forwarded-Proto: https\r\n\r\n";
+    assert_status(&exchange(proxy.address, relayed).await, 200);
+    let events = proxy.stop().await;
+    assert_eq!(backend.accepted(), 1);
+    let request = events.iter().find(|e| e["kind"] == "request").unwrap();
+    assert_eq!(request["reason"], "allowed");
 }
