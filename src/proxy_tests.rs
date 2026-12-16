@@ -373,33 +373,96 @@ async fn malformed_framing_is_rejected_by_real_listener() {
 }
 
 #[tokio::test]
-async fn observe_mode_forwards_only_well_formed_body_schema_violations() {
+async fn observe_mode_forwards_every_policy_violation() {
     let backend = Backend::start().await;
     let proxy = Running::start(backend.address, Mode::Observe, Limits::default()).await;
-    let response = exchange(proxy.address, &json_post(r#"{"name":""}"#)).await;
-    assert_status(&response, 200);
-    assert_eq!(backend.accepted(), 1);
-    assert_status(&exchange(proxy.address, &json_post("not-json")).await, 400);
-    assert_status(
-        &exchange(
-            proxy.address,
-            b"GET /unknown HTTP/1.1\r\nHost: public.test\r\n\r\n",
-        )
-        .await,
-        404,
-    );
-    assert_eq!(backend.accepted(), 1);
+    let cases: [(Vec<u8>, &str); 6] = [
+        (json_post(r#"{"name":""}"#), "body_schema_violation"),
+        (json_post("not-json"), "invalid_json"),
+        (
+            b"GET /unknown HTTP/1.1\r\nHost: public.test\r\n\r\n".to_vec(),
+            "unknown_route",
+        ),
+        (
+            b"GET /items/a?extra=1 HTTP/1.1\r\nHost: public.test\r\n\r\n".to_vec(),
+            "invalid_parameter",
+        ),
+        (
+            b"POST /items HTTP/1.1\r\nHost: public.test\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi"
+                .to_vec(),
+            "invalid_media_type",
+        ),
+        (
+            b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nContent-Length: 2\r\n\r\n{}".to_vec(),
+            "invalid_parameter",
+        ),
+    ];
+    for (count, (request, _)) in cases.iter().enumerate() {
+        let response = exchange(proxy.address, request).await;
+        assert_status(&response, 200);
+        assert!(String::from_utf8_lossy(&response).ends_with("backend response"));
+        assert_eq!(backend.accepted(), count + 1);
+    }
+    {
+        // Forwarded unchanged: the backend sees what it would without Firewizz.
+        let requests = backend.requests.lock().unwrap();
+        assert_eq!(requests[1].body.as_ref(), b"not-json");
+        assert_eq!(requests[2].target, "/unknown");
+        assert_eq!(requests[5].body.as_ref(), b"{}");
+    }
     let events = proxy.stop().await;
     assert!(events.iter().all(|e| e["mode"] == "observe"));
-    assert!(
-        events
-            .iter()
-            .any(|e| { e["decision"] == "would_block" && e["reason"] == "body_schema_violation" })
+    let observed: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "request")
+        .map(|e| {
+            (
+                e["decision"].clone(),
+                e["reason"].clone(),
+                e["status"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        observed,
+        cases.map(|(_, reason)| (json!("would_block"), json!(reason), json!(200)))
     );
+    // Raw paths and query values never reach the event stream.
+    let text = events.iter().map(Value::to_string).collect::<String>();
+    assert!(!text.contains("/unknown") && !text.contains("extra"));
+}
+
+#[tokio::test]
+async fn observe_mode_still_blocks_transport_violations() {
+    let backend = Backend::start().await;
+    let proxy = Running::start(backend.address, Mode::Observe, Limits::default()).await;
+    let cases: &[(&[u8], u16)] = &[
+        (b"TRACE /items/a HTTP/1.1\r\nHost: public.test\r\n\r\n", 400),
+        (b"GET /items/a HTTP/1.1\r\n\r\n", 400),
+        (
+            b"GET http://public.test/items/a HTTP/1.1\r\nHost: public.test\r\n\r\n",
+            400,
+        ),
+        (b"GET /items/%2F HTTP/1.1\r\nHost: public.test\r\n\r\n", 400),
+        (
+            b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nContent-Encoding: gzip\r\n\r\n",
+            415,
+        ),
+        (
+            b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nContent-Length: 0\r\nContent-Length: 1\r\n\r\n",
+            400,
+        ),
+    ];
+    for (request, status) in cases {
+        assert_status(&exchange(proxy.address, request).await, *status);
+    }
+    assert_eq!(backend.accepted(), 0);
+    let events = proxy.stop().await;
     assert!(
         events
             .iter()
-            .any(|e| { e["decision"] == "block" && e["reason"] == "invalid_json" })
+            .filter(|e| e["kind"] == "request")
+            .all(|e| e["decision"] == "block")
     );
 }
 
@@ -642,7 +705,7 @@ async fn compiled_policy_forwards_only_conforming_requests() {
 }
 
 #[tokio::test]
-async fn compiled_policy_observe_mode_forwards_only_schema_violations() {
+async fn compiled_policy_observe_mode_forwards_every_policy_violation() {
     let backend = Backend::start().await;
     let proxy = Running::start_with(
         compiled_example(),
@@ -651,26 +714,60 @@ async fn compiled_policy_observe_mode_forwards_only_schema_violations() {
         Limits::default(),
     )
     .await;
-    let observed = exchange(proxy.address, &item_post(r#"{"name":"pen","quantity":0}"#)).await;
-    assert_status(&observed, 200);
-    assert_eq!(backend.accepted(), 1);
-    for request in [
-        item_post(r#"{"name":"a","name":"b","quantity":1}"#),
-        item_post("{"),
-        b"GET /api/items/7 HTTP/1.1\r\nHost: public.test\r\n\r\n".to_vec(),
-    ] {
-        assert_status(&exchange(proxy.address, &request).await, 400);
+    let cases = [
+        (
+            item_post(r#"{"name":"pen","quantity":0}"#),
+            "/api/items",
+            "body_schema_violation",
+        ),
+        (
+            item_post(r#"{"name":"a","name":"b","quantity":1}"#),
+            "/api/items",
+            "invalid_json",
+        ),
+        (item_post("{"), "/api/items", "invalid_json"),
+        (
+            b"GET /api/items/7 HTTP/1.1\r\nHost: public.test\r\n\r\n".to_vec(),
+            "/api/items/{id}",
+            "invalid_parameter",
+        ),
+        (
+            b"PUT /api/items/7 HTTP/1.1\r\nHost: public.test\r\n\r\n".to_vec(),
+            "unmatched",
+            "method_not_allowed",
+        ),
+        (
+            b"GET /items/7 HTTP/1.1\r\nHost: public.test\r\n\r\n".to_vec(),
+            "unmatched",
+            "unknown_route",
+        ),
+        // The first integration's token refresh: `{}` to an operation without a body.
+        (
+            b"DELETE /api/items/7 HTTP/1.1\r\nHost: public.test\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+                .to_vec(),
+            "/api/items/{id}",
+            "invalid_request",
+        ),
+    ];
+    for (request, _, _) in &cases {
+        assert_status(&exchange(proxy.address, request).await, 200);
     }
     let events = proxy.stop().await;
-    assert_eq!(backend.accepted(), 1);
-    let decisions: Vec<_> = events
+    assert_eq!(backend.accepted(), cases.len());
+    let observed: Vec<_> = events
         .iter()
         .filter(|e| e["kind"] == "request")
-        .map(|e| e["decision"].clone())
+        .map(|e| {
+            (
+                e["decision"].clone(),
+                e["operation"].clone(),
+                e["reason"].clone(),
+            )
+        })
         .collect();
     assert_eq!(
-        decisions,
-        ["would_block", "block", "block", "block"].map(|d| json!(d))
+        observed,
+        cases.map(|(_, operation, reason)| (json!("would_block"), json!(operation), json!(reason)))
     );
 }
 

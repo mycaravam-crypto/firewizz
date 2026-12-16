@@ -104,7 +104,6 @@ pub enum PolicyRejection {
 pub enum Verdict<'a> {
     Allow(&'a Operation),
     /// Only after complete, unambiguous JSON parsing and all other checks.
-    /// This is the only violation observe mode can forward.
     BodySchemaViolation(&'a Operation),
     Deny {
         operation: Option<&'a Operation>,
@@ -179,33 +178,37 @@ pub(crate) struct Assessment<'a> {
     pub(crate) operation: Option<&'a Operation>,
 }
 
+/// Enforce blocks every request without an explicit, consistent allow.
+/// Observe forwards every policy violation, including inconsistent policy
+/// results, and records it as `would_block`; transport and resource checks
+/// run before the policy and block in both modes.
 pub(crate) fn assess<'a>(
     mode: Mode,
     request: &Request<Bytes>,
     verdict: Verdict<'a>,
 ) -> Assessment<'a> {
-    let (action, reason, operation) = match verdict {
+    let (reason, operation) = match verdict {
         Verdict::Allow(operation) if operation.matches(request) => {
-            (Action::Allow, Reason::Allowed, Some(operation))
+            return Assessment {
+                action: Action::Allow,
+                reason: Reason::Allowed,
+                operation: Some(operation),
+            };
         }
-        Verdict::BodySchemaViolation(operation) if operation.matches(request) => (
-            if mode == Mode::Observe {
-                Action::WouldBlock
-            } else {
-                Action::Block
-            },
-            Reason::BodySchemaViolation,
-            Some(operation),
-        ),
+        Verdict::BodySchemaViolation(operation) if operation.matches(request) => {
+            (Reason::BodySchemaViolation, Some(operation))
+        }
         Verdict::Deny { operation, reason } => (
-            Action::Block,
             reason.into(),
             operation.filter(|operation| operation.matches(request)),
         ),
-        _ => (Action::Block, Reason::PolicyFailure, None),
+        _ => (Reason::PolicyFailure, None),
     };
     Assessment {
-        action,
+        action: match mode {
+            Mode::Enforce => Action::Block,
+            Mode::Observe => Action::WouldBlock,
+        },
         reason,
         operation,
     }
@@ -223,8 +226,15 @@ mod tests {
             .unwrap()
     }
 
+    fn blocking(mode: Mode) -> Action {
+        match mode {
+            Mode::Enforce => Action::Block,
+            Mode::Observe => Action::WouldBlock,
+        }
+    }
+
     #[test]
-    fn observe_relaxes_only_body_schema_violations() {
+    fn observe_forwards_every_policy_violation_with_its_reason() {
         let operation = Operation::new(ApiMethod::Post, "/items/{id}").unwrap();
         let request = request();
         assert_eq!(Mode::default(), Mode::Enforce);
@@ -243,40 +253,35 @@ mod tests {
                 PolicyRejection::ValidationLimit,
                 PolicyRejection::Internal,
             ] {
-                let decision = assess(
-                    mode,
-                    &request,
-                    Verdict::Deny {
-                        operation: None,
-                        reason,
-                    },
-                );
-                assert_eq!(decision.action, Action::Block);
-                assert_eq!(decision.reason, Reason::from(reason));
+                for denied in [None, Some(&operation)] {
+                    let decision = assess(
+                        mode,
+                        &request,
+                        Verdict::Deny {
+                            operation: denied,
+                            reason,
+                        },
+                    );
+                    assert_eq!(decision.action, blocking(mode));
+                    assert_eq!(decision.reason, Reason::from(reason));
+                    assert_eq!(
+                        decision.operation.map(Operation::template),
+                        denied.map(Operation::template)
+                    );
+                }
             }
+            let decision = assess(mode, &request, Verdict::BodySchemaViolation(&operation));
+            assert_eq!(decision.action, blocking(mode));
+            assert_eq!(decision.reason, Reason::BodySchemaViolation);
+            assert_eq!(
+                decision.operation.map(Operation::template),
+                Some("/items/{id}")
+            );
         }
-        assert_eq!(
-            assess(
-                Mode::Enforce,
-                &request,
-                Verdict::BodySchemaViolation(&operation)
-            )
-            .action,
-            Action::Block
-        );
-        assert_eq!(
-            assess(
-                Mode::Observe,
-                &request,
-                Verdict::BodySchemaViolation(&operation)
-            )
-            .action,
-            Action::WouldBlock
-        );
     }
 
     #[test]
-    fn inconsistent_policy_results_fail_closed() {
+    fn inconsistent_policy_results_are_policy_failures() {
         let request = request();
         for operation in [
             Operation::new(ApiMethod::Get, "/items/{id}").unwrap(),
@@ -286,11 +291,19 @@ mod tests {
                 for verdict in [
                     Verdict::Allow(&operation),
                     Verdict::BodySchemaViolation(&operation),
+                    Verdict::Deny {
+                        operation: Some(&operation),
+                        reason: PolicyRejection::InvalidParameter,
+                    },
                 ] {
+                    let denial = matches!(verdict, Verdict::Deny { .. });
                     let result = assess(mode, &request, verdict);
-                    assert_eq!(result.action, Action::Block);
-                    assert_eq!(result.reason, Reason::PolicyFailure);
+                    // Never Allow, and never the mismatched operation.
+                    assert_eq!(result.action, blocking(mode));
                     assert!(result.operation.is_none());
+                    if !denial {
+                        assert_eq!(result.reason, Reason::PolicyFailure);
+                    }
                 }
             }
         }

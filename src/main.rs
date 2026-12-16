@@ -42,7 +42,9 @@ fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
         );
     }
     if checked.config().mode() == Mode::Observe {
-        eprintln!("warning: configuration explicitly selects observe mode");
+        eprintln!(
+            "warning: configuration explicitly selects observe mode: policy violations are forwarded, not blocked"
+        );
     }
     Ok(checked)
 }
