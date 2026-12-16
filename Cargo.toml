@@ -1,0 +1,17 @@
+[package]
+name = "firewizz"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+description = "Small OpenAPI request-allowlist reverse proxy"
+license = "Apache-2.0"
+repository = "https://github.com/mycaravam-crypto/firewizz"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
