@@ -1,4 +1,16 @@
 //! Strict, bounded origin-form path matching, independent of the schema parser.
+//!
+//! Supported profile (anything else is rejected, never normalised):
+//! - Request path segments contain only RFC 3986 unreserved characters
+//!   (`A-Z a-z 0-9 - . _ ~`). Percent-encoding, sub-delimiters such as
+//!   `@ : + , ; =` and non-ASCII bytes are denied, so parameter values like
+//!   e-mail addresses or RFC 3339 timestamps cannot be used in paths.
+//! - No empty, `.` or `..` segments and no trailing slash except the root `/`.
+//! - Templates use whole-segment parameters `{name}` with `[A-Za-z0-9_]`
+//!   names; partial-segment templates such as `/files/{name}.json` fail.
+//! - Literal matching is case-sensitive. Any two templates that could match
+//!   the same path are rejected, including literal-versus-parameter overlaps
+//!   that OpenAPI would resolve by precedence.
 
 const MAX_PATH_BYTES: usize = 2048;
 const MAX_ROUTES: usize = 256;
