@@ -1,6 +1,6 @@
 # Engineering plan
 
-Status: M1 implementation proposed; verification pending. No implementation milestone is marked complete. Issues are the source of truth for acceptance and progress.
+Status: M1 complete; M2 policy engine submitted for verification. Issues are the source of truth for acceptance and progress.
 
 ## Product boundary
 
@@ -21,7 +21,7 @@ Complete increments in dependency order. A milestone is done only when its accep
 
 - Rust stable, edition 2024, one crate and binary. Start with a flat source layout; split on actual responsibility.
 - Prefer Hyper 1 and Tokio, with minimal required features, subject to a compatibility spike. Do not write an HTTP parser.
-- Use maintained OpenAPI and schema validation libraries if they satisfy the supported profile. Select exact dependencies after semantic and footprint checks.
+- Use the strict raw input profile and maintained Draft 4 schema validator, as defined in [POLICY.md](docs/POLICY.md). No typed OpenAPI model; audit and release footprint evidence remain quality gates.
 - Compile policies once at startup. Immutable runtime state; validated restart for updates.
 - Linux first; delegate public TLS termination to existing infrastructure.
 - No shared Wizz library until genuine reuse justifies it. JSONL and command exit codes are sufficient integration boundaries.
