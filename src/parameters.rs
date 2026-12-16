@@ -97,7 +97,11 @@ fn cookie_values(header: Option<&http::HeaderValue>) -> Option<BTreeMap<&str, &s
     for pair in header.split(';') {
         let pair = pair.strip_prefix(' ').unwrap_or(pair);
         let (name, value) = pair.split_once('=')?;
-        if !unreserved(name) || !unreserved(value) || values.len() >= MAX_PARAMETERS || values.insert(name, value).is_some() {
+        if !unreserved(name)
+            || !unreserved(value)
+            || values.len() >= MAX_PARAMETERS
+            || values.insert(name, value).is_some()
+        {
             return None;
         }
     }
@@ -277,9 +281,12 @@ impl Parameters {
     }
 
     pub(crate) fn cookie_names(&self) -> Vec<String> {
-        self.0.iter().filter_map(|parameter| {
-            matches!(&parameter.location, Location::Cookie).then(|| parameter.name.clone())
-        }).collect()
+        self.0
+            .iter()
+            .filter_map(|parameter| {
+                matches!(&parameter.location, Location::Cookie).then(|| parameter.name.clone())
+            })
+            .collect()
     }
 
     pub(crate) fn valid(&self, path: &str, query: Option<&str>, headers: &HeaderMap) -> bool {
@@ -325,9 +332,12 @@ impl Parameters {
                 },
             };
             match value {
-                Some(value) if (!matches!(&parameter.location, Location::Header(_)) && !unreserved(value))
-                    || (matches!(parameter.location, Location::Header(_)) && !visible_ascii(value))
-                    || !parameter.schema.scalar(value) => {
+                Some(value)
+                    if (!matches!(&parameter.location, Location::Header(_)) && !unreserved(value))
+                        || (matches!(&parameter.location, Location::Header(_))
+                            && !visible_ascii(value))
+                        || !parameter.schema.scalar(value) =>
+                {
                     return false;
                 }
                 None if parameter.required => return false,
@@ -443,7 +453,8 @@ mod tests {
             &mut Compiler::new(&doc),
             "/items",
             [("/path", None), ("/op", Some(&value))],
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(params.cookie_names(), vec!["session", "theme"]);
         let mut headers = HeaderMap::new();
         headers.insert("cookie", "session=abc; theme=dark; tracking=x".parse().unwrap());
