@@ -13,6 +13,12 @@ services:
     security_opt: [no-new-privileges:true]
     init: true
     stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "firewizz", "health"]
+      interval: 5s
+      timeout: 1s
+      retries: 12
+      start_period: 5s
   api:
     image: python:3.13-alpine
     command: ["python", "-u", "/fixture/backend.py"]
@@ -27,6 +33,9 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
   edge:
     image: caddy:2-alpine
+    depends_on:
+      firewizz:
+        condition: service_healthy
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     ports:

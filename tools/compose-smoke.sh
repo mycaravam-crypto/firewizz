@@ -22,6 +22,12 @@ docker compose config --quiet
 docker compose build firewizz
 docker compose run --rm --no-deps firewizz check
 docker compose up -d
+for _ in $(seq 1 30); do
+  id=$(docker compose ps -q firewizz)
+  if [[ -n "$id" && "$(docker inspect --format '{{.State.Health.Status}}' "$id")" == healthy ]]; then break; fi
+  sleep 1
+done
+[[ -n "$id" && "$(docker inspect --format '{{.State.Health.Status}}' "$id")" == healthy ]]
 url=http://127.0.0.1:18080
 ready=0
 for _ in $(seq 1 30); do
