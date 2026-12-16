@@ -25,7 +25,7 @@ firewizz/
 
 Use the API's existing OpenAPI 3.0.x specification. The supported strict profile must be checked before activation; ordinary OpenAPI documents may contain unsupported or overly permissive schemas. Initially only the supported REST/JSON subset is in scope.
 
-M2 TOML configuration (verification pending):
+M2 TOML configuration, validated by `firewizz check`:
 
 ```toml
 listen = "0.0.0.0:8080"

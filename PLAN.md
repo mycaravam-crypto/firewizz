@@ -1,6 +1,6 @@
 # Engineering plan
 
-Status: M1 complete; M2 policy engine submitted for verification. Issues are the source of truth for acceptance and progress.
+Status: M1 complete; M2 policy compiler and M3/M4 library transport merged, not yet integrated into a served listener. Issues are the source of truth for acceptance and progress.
 
 ## Product boundary
 
