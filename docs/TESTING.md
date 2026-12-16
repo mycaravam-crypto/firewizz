@@ -1,0 +1,35 @@
+# Verification strategy
+
+Tests are part of each increment, not a final cleanup phase.
+
+| Level | Evidence |
+|---|---|
+| Unit | Deterministic policy compilation, matching, decision and limits tests |
+| Contract | Independently authored valid/invalid fixtures for each supported OpenAPI construct; unsupported constructs fail startup |
+| Integration | Real loopback listener and recording backend; denied requests send zero bytes; allowed requests preserve semantics |
+| Security | Ambiguous/malformed inputs, policy trust boundary, redaction, dependency checks and bounded local fuzzing |
+| Resilience | Slow clients, concurrency saturation, upstream outage, logging failure, shutdown and restart/rollback |
+| Performance | Direct vs proxied p50/p95/p99 latency, RPS, peak RSS and stripped binary size |
+| Deployment | Non-root container, isolated backend, read-only policy, smoke test |
+
+Do not treat another implementation as the correctness oracle. Derive expected results from the supported specification and documented restrictions. Tests must assert observable decisions and upstream behavior, not merely internal function calls.
+
+## Quality gates
+
+Once the crate exists:
+```sh
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo build --release --locked
+```
+
+Use standard dependency advisory/license tooling with a reviewed exception policy. Run targeted local fuzz tests when parsing and validation are introduced. Keep regression fixtures for confirmed defects. No default test requires external network services.
+
+## Footprint and release evidence
+
+Measure on documented OS, hardware, compiler, dependency lock, release flags, request sizes, concurrency and warmup. Compare the same backend directly and through Firewizz; record repeatable runs and error rates. Use Powerwizz or equivalent local tooling; do not introduce a bespoke load framework.
+
+Track binary size, baseline and peak RSS, CPU, throughput and latency distribution. Establish numeric budgets in M5 based on representative measurements, then guard against regressions. Verify aggregate bounded memory at maximum permitted concurrency and body sizes.
+
+Release requires passing M1–M6 acceptance criteria, a reviewed threat model, dependency evidence and documented residual risks. These gates support functional suitability, reliability, performance efficiency, security and maintainability; they do not establish ISO certification.

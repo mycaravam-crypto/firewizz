@@ -1,0 +1,40 @@
+# Architecture
+
+Status: proposed, to be verified by implementation and tests.
+
+## Runtime
+
+A single process loads typed configuration and compiles a local OpenAPI policy before opening the listener. For each request:
+
+1. HTTP transport enforces framing, connection, header and time limits.
+2. Resolve a unique policy operation from the method and path.
+3. Validate parameters, media type and the entire bounded body.
+4. Produce a typed allow or deny decision.
+5. On allow, forward to the fixed configured upstream; on deny, return a bounded generic error without opening a request to the upstream.
+6. Emit minimal structured metadata.
+
+Use the same validated representation for forwarding; do not introduce interpretation differences through rewriting. Preserve valid end-to-end semantics, remove hop-by-hop fields and handle trusted proxy metadata explicitly. Do not follow upstream redirects automatically. Connection reuse is bounded; no automatic request retries.
+
+Suggested modules (create only when needed): main, config, proxy, policy, validate, event. The policy core does not depend on networking. A single immutable compiled policy is shared across requests. No database or remote policy service.
+
+## Initial supported policy profile
+
+OpenAPI 3.0.x in YAML or JSON; locally resolved document references with bounded expansion. The exact support matrix is an M2 deliverable. At minimum the initial profile must explicitly define method/path, required and optional scalar parameters, JSON media types, required bodies, types, enums, object closure, numeric/string/array bounds and format behavior. Unsupported serialization styles, schema keywords or combinations that affect validation must fail policy compilation. Reject ambiguous routes and unresolved references. Do not reinterpret OpenAPI 3.0 schemas as another dialect without verified conversion.
+
+The profile may be narrower than ordinary OpenAPI. Document the distinction between contract conformance and extra Firewizz restrictions. Unknown query parameters are denied; protocol-required and infrastructure headers are handled separately from explicitly validated application headers. Define the allowed header policy, duplicate parameter handling and path interpretation in M2/M3 tests. Authentication declarations do not imply authentication enforcement; backend ownership must be explicit.
+
+No compressed request bodies, multipart, upgrades or tunnels initially. Reject unsupported features rather than passing uninspected data. Response validation is deferred; responses still need bounded transport lifetime and safe streaming.
+
+## Configuration and lifecycle
+
+One local TOML configuration file: listener, fixed upstream, policy path, mode, resource limits. Exact keys are introduced with working behavior, not predeclared. Blocking is default. An explicit observe mode (M4) may forward policy violations but never overrides transport safety or invalid startup policy. A validated restart activates a changed policy; deployment rollback restores the previous validated file and binary.
+
+Proposed CLI: help/version, offline config/policy check and serve. Names finalized with M1/M2. Invalid startup exits nonzero; graceful shutdown stops acceptance and drains within a bounded deadline.
+
+## Errors
+
+Use standard HTTP status semantics: 404 unknown route, 405 unsupported method (with appropriate Allow header), 400 invalid request, 415 unsupported media type, 413 oversized body, 502/504 upstream failure/timeout. Define consistent handling for other limits and internal failures. External errors contain no input values or schema excerpts. An internal validation failure is not an allow decision.
+
+## Resource envelope
+
+Bound header/body size, policy file size, reference expansion, schema complexity, concurrent requests, connection pool, validation work, read/write deadlines and event queue. Account for aggregate memory, not just per-request limits. M5 sets numeric release budgets from reproducible measurements; no unmeasured performance promises.
