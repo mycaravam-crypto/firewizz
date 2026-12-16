@@ -23,6 +23,8 @@ The backend must not be reachable through a path that bypasses Firewizz. Authent
 
 The first release targets HTTP/1.1 REST traffic, OpenAPI 3.0.x and a documented JSON request subset. Unsupported policy constructs must be rejected, not silently ignored.
 
+New here? Follow the [quick start](docs/QUICKSTART.md) to run Firewizz locally in front of a test backend.
+
 ## Check a local policy
 
 ```sh
@@ -67,6 +69,7 @@ Help, version, check success and serve events go to stdout; errors and configura
 
 ## Documentation
 
+- [Quick start](docs/QUICKSTART.md)
 - [Engineering plan and scope](PLAN.md)
 - [Architecture and runtime contract](docs/ARCHITECTURE.md)
 - [Strict OpenAPI policy and offline check](docs/POLICY.md)
