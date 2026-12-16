@@ -21,6 +21,10 @@ Clients and their HTTP content are untrusted. Configuration and OpenAPI files ar
 | Logging failure | Bounded queue; explicit failure behavior; no security bypass | Fault-injection tests |
 | Accidental non-enforcement | Blocking by default; observe mode only by explicit configuration, announced at startup and recorded in every event | Mode tests and startup output checks |
 
+## M2 policy boundary
+
+The compiler uses strict, bounded JSON/YAML input, exact request schema keyword admission, local reference expansion and a maintained schema validator. The [supported policy profile](POLICY.md) defines deliberately rejected constructs and parser restrictions. Authentication declarations are advisory only; validated requests must still be authorized by the backend. A SHA-256 digest identifies the effective local configuration and exact policy bytes; it is not an authenticity proof. M3 must validate the exact representation it forwards and M5 must review differential behavior against a named backend framework.
+
 ## Invariants
 
 - In blocking mode denied requests never reach the backend.

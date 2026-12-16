@@ -1,6 +1,6 @@
 # Docker Compose integration
 
-**Planned, not runnable yet.** The reverse proxy, configuration parser and container image are not implemented on main. This guide defines the intended M6 deployment contract; image, configuration and CLI details must be verified before release.
+**Planned, not runnable yet.** The offline configuration/policy check is an M2 increment. The reverse proxy and container image still require integration and verification. This guide defines the intended M6 deployment contract.
 
 ## Add one service to an existing stack
 
@@ -25,7 +25,7 @@ firewizz/
 
 Use the API's existing OpenAPI 3.0.x specification. The supported strict profile must be checked before activation; ordinary OpenAPI documents may contain unsupported or overly permissive schemas. Initially only the supported REST/JSON subset is in scope.
 
-Proposed TOML (not yet implemented):
+M2 TOML configuration, validated by `firewizz check`:
 
 ```toml
 listen = "0.0.0.0:8080"
@@ -33,7 +33,7 @@ upstream = "http://api:8080"
 policy = "/etc/firewizz/openapi.yaml"
 ```
 
-Blocking is the default. M2 defines the final configuration keys; M3 defines limits. Do not include secrets in the policy.
+Blocking is the default. M3 defines transport limits. Do not include secrets in the policy. See [the supported OpenAPI profile](POLICY.md).
 
 ### 2. Extend compose.yaml
 
@@ -90,7 +90,7 @@ Preserve the path and query; include any exact /api route if your application us
 
 - Set FIREWIZZ_IMAGE in the Compose environment to a verified release.
 - Run `docker compose config --quiet`.
-- Run the documented offline policy check with the same mounted files (exact invocation is pending M2/M6).
+- Run the offline policy check with the same mounted files: `docker compose run --rm --no-deps firewizz check` (the M6 image must verify the entrypoint and default config path). Before the image exists, use `cargo run --locked -- check --config examples/firewizz.toml` locally.
 - Run `docker compose up -d` and inspect `docker compose logs firewizz`.
 - Verify readiness using the release's documented check; container running status alone is not readiness.
 - Send known valid and invalid requests via the existing TLS endpoint; verify denied requests never reach the backend. Verify application authorization and absence of direct backend exposure.

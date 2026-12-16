@@ -2,7 +2,7 @@
 
 A small, self-hosted API firewall written in Rust. Firewizz is designed to enforce an explicit OpenAPI request allowlist in front of a REST API. Requests that do not conform to the active policy are rejected before reaching the backend.
 
-**Status:** M1 CLI/build baseline; no firewall or network listener exists. Not production ready until M5 security and M6 deployment gates pass. This is a request-allowlist reverse proxy, not a general-purpose WAF.
+**Status:** M2 offline policy compiler and the M3/M4 library transport are merged; the CLI does not yet start a listener, and the transport is not yet wired to the compiled policy. Not production ready until M5 security and M6 deployment gates pass. This is a request-allowlist reverse proxy, not a general-purpose WAF.
 
 ## Goals
 
@@ -23,6 +23,14 @@ The backend must not be reachable through a path that bypasses Firewizz. Authent
 
 The first release targets HTTP/1.1 REST traffic, OpenAPI 3.0.x and a documented JSON request subset. Unsupported policy constructs must be rejected, not silently ignored.
 
+## Check a local policy
+
+```sh
+cargo run --locked -- check --config examples/firewizz.toml
+```
+
+Provide the API's OpenAPI 3.0.x document and the three-key TOML configuration. See the [strict supported policy profile](docs/POLICY.md) before adapting an existing contract. The check is offline and reports the compiled operation count and policy digest. No listener is started.
+
 ## Development baseline
 
 The pinned Rust toolchain is also the MSRV (see rust-toolchain.toml and Cargo.toml). The first benchmark/build target is x86_64-unknown-linux-gnu; the deployment target will be decided using M5 evidence.
@@ -38,21 +46,22 @@ cargo deny check
 wc -c < target/x86_64-unknown-linux-gnu/release/firewizz
 ```
 
-Install cargo-deny separately for the dependency check. CI records the stripped release executable size in its job summary. M1 baseline: 294,720 bytes for x86_64-unknown-linux-gnu with rustc 1.100.1 (CI on ubuntu-24.04, reproduced locally). Release uses LTO, one codegen unit and stripping; panic behavior remains the default until M3.
+Install cargo-deny separately for the dependency check. CI records the stripped release executable size in its job summary. M1 baseline: 294,720 bytes for x86_64-unknown-linux-gnu with rustc 1.100.1 (CI on ubuntu-24.04, reproduced locally). M2 (offline check with the Draft 4 validator, YAML, TOML and SHA-256): 6,235,208 bytes with the same target and toolchain, measured locally. Most of the increase comes from the schema validator's regex and Unicode dependencies; reducing it is tracked under the M5 footprint budget ([#5](https://github.com/mycaravam-crypto/firewizz/issues/5)). Release uses LTO, one codegen unit and stripping; panic behavior remains the default until M3.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Success (help/version, or no arguments) |
+| 0 | Success (help/version, check, or no arguments) |
 | 1 | Reserved for runtime failure |
 | 2 | Invalid CLI arguments |
-| 3 | Reserved for invalid configuration or policy |
+| 3 | Invalid or unreadable configuration or policy |
 
-Help and version go to stdout; usage errors go to stderr. No other commands are implemented.
+Help, version and check success go to stdout; errors and configuration warnings go to stderr. Serve is not implemented yet.
 
 ## Documentation
 
 - [Engineering plan and scope](PLAN.md)
 - [Architecture and runtime contract](docs/ARCHITECTURE.md)
+- [Strict OpenAPI policy and offline check](docs/POLICY.md)
 - [Docker Compose integration (planned)](docs/DOCKER-COMPOSE.md)
 - [Security boundaries and threat model](docs/SECURITY.md)
 - [Verification and release criteria](docs/TESTING.md)

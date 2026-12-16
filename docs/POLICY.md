@@ -1,0 +1,103 @@
+# Strict OpenAPI request policy
+
+Status: M2 implementation under verification. The offline compiler and check command do not start a network listener. The reverse-proxy integration and M5/M6 release gates are still required.
+
+Firewizz intentionally implements a strict subset of OpenAPI 3.0.x, not a general OpenAPI validator. The compiler refuses unsupported request-relevant features rather than interpreting them permissively. Adapt your actual backend contract to the supported profile and verify parser consistency before enabling enforcement.
+
+## Run the offline check
+
+```sh
+cargo run --locked -- check --config examples/firewizz.toml
+# Installed binary (default configuration path):
+firewizz check
+# Or an explicitly selected file:
+firewizz check --config ./firewizz/firewizz.toml
+```
+
+A successful check reports the operation count and 64-character SHA-256 digest. It does not open a port, contact the backend or retrieve any references. Exit codes: 0 success, 2 invalid command usage, 3 invalid/unreadable config or policy. Help/version remain unchanged. Configuration and policy errors go to stderr; compile errors contain a JSON pointer to the rejected contract location. Parse errors do not echo the input.
+
+## Configuration
+
+Three required keys; all others are rejected except the explicit optional mode.
+
+```toml
+listen = "0.0.0.0:8080"
+upstream = "http://api:8080"
+policy = "openapi.yaml"
+# mode = "enforce"  # default; "observe" is an explicit M4 deployment choice
+```
+
+The listener is a numeric IP socket address with nonzero port. The upstream is a fixed HTTP service name or IPv4 address with an explicit nonzero port, no credentials, query or base path. TLS terminates outside Firewizz. Relative policy paths resolve relative to the config file, not the current working directory. Absolute paths are permitted for container mounts. Only trusted, local regular files are accepted. M3 transport limits use fixed initial defaults; no unused limit settings are introduced in M2.
+
+Digest version 1: SHA-256 of the fixed domain separator "firewizz-policy-v1" followed by a NUL and, in order, the canonical listen address, canonical upstream authority URL (lowercase host), configured policy path, mode name, and original policy bytes. Each field is prefixed by its unsigned 64-bit big-endian byte length. Comments/order in TOML do not affect the digest; changes to raw policy bytes do. This is an identity/checksum, not a signature.
+
+## Supported document and operation profile
+
+| Area | Supported behavior |
+|---|---|
+| Version | OpenAPI 3.0.x only; info.title and info.version strings required |
+| Encoding | UTF-8 YAML block document or JSON object; leading JSON delimiters select JSON with no fallback |
+| YAML | Strict booleans; duplicate keys, aliases, anchors, merge keys, custom tags, includes and multiple documents denied; use quoted response codes and string versions |
+| Servers | Absent or one canonical relative path such as /api; no variables, absolute URLs or operation/path overrides. Prefix is joined literally to every declared path |
+| Routes | Canonical case-sensitive path, full-segment templates, no overlapping templates (even concrete/template overlap); no percent decoding or normalization; no trailing slash except root |
+| Methods | GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS only if declared; no implicit HEAD or CORS preflight |
+| Parameters | Path and operation scope, no duplicate/overriding declaration, every template variable required; scalar string, integer and boolean only |
+| Parameters serialization | Path/header simple, explode=false; query form, explode=true. Explicit values must match defaults. Cookie, deepObject, content-typed parameters, allowEmptyValue=true and allowReserved=true rejected |
+| Query | One canonical nonempty name=value per declared key; no duplicate, unknown, empty, percent-encoded or plus-encoded keys/values |
+| Parameter values | Nonempty ASCII RFC 3986 unreserved tokens only; integer text must be canonical decimal, boolean text true/false |
+| Application headers | Declared scalar headers only, case-insensitive names, exactly one value; same unreserved token profile |
+| Infrastructure headers | Host, Content-Length, Content-Type, Authorization, Cookie, Accept, Accept-Encoding, User-Agent exempt from application declaration; no duplicates. M3 owns framing and strips untrusted forwarding/hop-by-hop metadata before validation. Backend owns credentials |
+| Body | JSON on POST/PUT/PATCH only if declared; absent body allowed only when optional; unexpected body denied |
+| Media type | application/json only, case-insensitive, optional single charset=utf-8; no +json or other parameters |
+| Components | schemas and securitySchemes only; request schemas may use same-document #/components/schemas/Name references; no siblings, remote/file refs, other ref categories or cycles in expanded request schemas |
+| Responses | Nonempty response map with quoted numeric keys or default. Response contents are not validated; references must still target local schemas |
+| Security declarations | Root/operation requirements refer to declared securitySchemes; informational only, not authentication enforcement. Offline check warns if present |
+| Annotations | Recognized descriptions, examples, defaults, deprecated fields and documented operation metadata have no enforcement effect; defaults never injected. Unknown request-relevant fields fail compilation |
+
+For path parameters and query tokens, strict rejection is intentional to avoid interpretation differences. APIs that need encoded or arbitrary Unicode paths/queries must not use this release unchanged. Some ordinary client headers (for example Origin or Accept-Language) require an explicitly declared compatible scalar header; do not broaden the allowlist without testing backend semantics.
+
+## Request schema subset
+
+The compiler admits only the following keywords with their type-specific constraints, then delegates actual instance validation to the maintained Draft 4 validator. References are expanded before validation. No unsupported OpenAPI-to-JSON-Schema coercion is performed.
+
+| Type | Supported constraints |
+|---|---|
+| string | Required maxLength <= 65,536, optional minLength, scalar enum |
+| integer | Required minimum and maximum, optional boolean exclusiveMinimum/exclusiveMaximum, positive integer multipleOf, scalar enum, optional int32/int64 format |
+| boolean | Scalar enum |
+| array | Required maxItems <= 1,024 and a single items schema, optional minItems |
+| object | Explicit properties and additionalProperties: false at every nesting level; optional required list, minProperties/maxProperties; at most 256 properties |
+
+All integer values, including those declared int64, are limited to the exact interoperable range -9,007,199,254,740,991 through 9,007,199,254,740,991; int32 bounds must additionally fit the signed 32-bit range. Fractional/exponent JSON number tokens (including 1.0 and 1e0) and type:number are not supported. No coercion or injection. Null is parsed as JSON but no supported schema accepts it. Strings are additionally capped by UTF-8 byte length at input parsing; schema lengths use JSON Schema character semantics.
+
+Unsupported in this profile: pattern and all string formats (rather than accepting potentially different ECMA-262 semantics); nullable, readOnly/writeOnly, allOf/oneOf/anyOf/not, discriminator, uniqueItems, unbounded objects/arrays/strings/numbers, non-scalar enums, arbitrary additionalProperties, external references, parameter/body references, callbacks, multipart, streaming and non-JSON bodies. Unknown or misspelled schema keywords are a compile error. Unsupported response-only schemas are not compiled unless reused by a request; there is no response enforcement.
+
+## Resource envelope
+
+| Limit | Value |
+|---|---:|
+| Configuration file | 64 KiB |
+| Policy document / request body | 1 MiB each |
+| Input nesting depth | 32 |
+| Input nodes | 32,768 |
+| Map/array entries | 1,024 |
+| Key / scalar string length (UTF-8 bytes) | 256 / 65,536 |
+| Routes / operations | 256 / 512 |
+| Path length / segments | 2,048 bytes / 32 |
+| Parameters / query bytes / header count | 32 / 2,048 / 64 |
+| Expanded schema nodes / nesting / reference chain | 4,096 / 16 / 8 |
+| YAML anchors/aliases/includes | 0 |
+
+All limits are provisional fixed safety bounds, not measured throughput or memory claims. The input visitor checks duplicate keys before inserting them into an object, including escaped JSON key aliases; malformed JSON, BOM, trailing documents and invalid UTF-8 fail. The YAML parser also receives independent structural limits.
+
+## Validation and M3/M4 integration contract
+
+Use CheckedPolicy::load before binding a listener; it returns typed configuration, an immutable Policy and its digest. The policy exposes its declared operations and validates a complete normalized request representation (method, raw path/query, end-to-end headers and bounded body). The result identifies a policy-defined operation and typed reason. Only Allow permits forwarding in enforce mode. M4 may treat BodySchemaViolation as would_block in explicitly selected observe mode, because it is returned only after all other checks and strict JSON parsing pass. Missing/unexpected body, invalid JSON, method, parameter or media errors, and all limits remain blocking. Transport framing, connection deadlines, client authority and hop-by-hop fields remain M3 responsibilities.
+
+The backend still owns authentication, authorization, tenant isolation, method semantics and business rules. It must not be directly exposed. Policy conformance does not guarantee safe arbitrary string contents.
+
+## Dependency and verification decision
+
+Use raw serde-saphyr + strict Serde visitor and jsonschema 0.58.6 without default features, as measured in the M2.1 spike. Retain the existing route compiler. Do not hand-roll schema instance validation or adopt the larger typed OpenAPI model. serde_json is pinned to 1.0.157 and serde to 1.0.230 to address previously identified dependency concerns. MIT-0 is an explicitly accepted permissive license for a transitive package; advisory checks remain enabled with no ignores. sha2 provides the digest, toml provides strict configuration deserialization, and http supplies typed method/header/URI representations shared with M3. The submitted lock is derived from resolved dependency graphs and requires successful Cargo --locked and cargo-deny verification. The final M2 binary size must be recorded from CI, not inferred from the spike.
+
+Tests cover strict deserialization, schema constraints, local references, route/method and parameter decisions, body handling, unsupported policy constructs, configuration, digest stability and process-level check behavior. All quality gates must pass before M2 is marked complete. M3 real OpenAPI forwarding integration and M5 differential/fuzz/resource testing remain release requirements.

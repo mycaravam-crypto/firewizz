@@ -1,6 +1,6 @@
 # Reverse proxy and operational events
 
-Status: M3/M4 implementation submitted for verification. M2.1 (parser spike and route compiler) is merged; the compiled OpenAPI policy is still pending. The library transport runs against a test-only policy fixture. The CLI must not expose a production listener until M2 supplies a verified compiled policy and configuration. This document describes the implementation, not a production-ready release.
+Status: M3/M4 implementation submitted for verification. M2 (strict compiled OpenAPI policy, configuration and digest) is merged, but it does not implement RequestPolicy yet. The library transport still runs against a test-only policy fixture. The CLI must not expose a listener until the integration gate below is met. This document describes the implementation, not a production-ready release.
 
 ## Request lifecycle
 

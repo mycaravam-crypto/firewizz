@@ -1,0 +1,74 @@
+openapi: 3.0.3
+info:
+  title: Firewizz example
+  version: "1"
+servers:
+  - url: /api
+paths:
+  /health:
+    get:
+      responses:
+        "200":
+          description: Healthy
+  /items/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9999
+          format: int32
+    get:
+      parameters:
+        - name: verbose
+          in: query
+          schema:
+            type: boolean
+        - name: X-Tenant
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 16
+      responses:
+        "200":
+          description: Item
+    delete:
+      responses:
+        "204":
+          description: Deleted
+  /items:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Item"
+      responses:
+        "201":
+          description: Created
+components:
+  schemas:
+    Item:
+      type: object
+      additionalProperties: false
+      required: [name, quantity]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 32
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 100
+        tags:
+          type: array
+          maxItems: 4
+          items:
+            type: string
+            maxLength: 16
