@@ -1,0 +1,7 @@
+# Smoke-test variant of compose.yaml: mount the configuration directory instead
+# of single files, so a policy renamed into place on the host is visible to a
+# SIGHUP reload (see docs/DOCKER-COMPOSE.md, "Policy updates").
+services:
+  firewizz:
+    volumes: !override
+      - ${FIREWIZZ_FILES:-.}:/etc/firewizz:ro

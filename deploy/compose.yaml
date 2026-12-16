@@ -4,8 +4,9 @@ services:
     build:
       context: ..
     volumes:
-      - ./firewizz.toml:/etc/firewizz/firewizz.toml:ro
-      - ./openapi.yaml:/etc/firewizz/openapi.yaml:ro
+      # FIREWIZZ_FILES lets the smoke test mount a scratch copy it can modify.
+      - ${FIREWIZZ_FILES:-.}/firewizz.toml:/etc/firewizz/firewizz.toml:ro
+      - ${FIREWIZZ_FILES:-.}/openapi.yaml:/etc/firewizz/openapi.yaml:ro
     networks: [firewall, protected]
     read_only: true
     cap_drop: [ALL]
