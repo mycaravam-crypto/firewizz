@@ -89,6 +89,19 @@ fn unreserved(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
 }
 
+fn cookie_octets(value: &str) -> bool {
+    let value = value
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(value);
+    value.bytes().all(|byte| {
+        matches!(
+            byte,
+            0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e
+        )
+    })
+}
+
 fn cookie_values(header: Option<&http::HeaderValue>) -> Option<BTreeMap<&str, &str>> {
     let mut values = BTreeMap::new();
     let Some(header) = header else { return Some(values) };
@@ -98,7 +111,7 @@ fn cookie_values(header: Option<&http::HeaderValue>) -> Option<BTreeMap<&str, &s
         let pair = pair.strip_prefix(' ').unwrap_or(pair);
         let (name, value) = pair.split_once('=')?;
         if !unreserved(name)
-            || !unreserved(value)
+            || !cookie_octets(value)
             || values.len() >= MAX_PARAMETERS
             || values.insert(name, value).is_some()
         {
