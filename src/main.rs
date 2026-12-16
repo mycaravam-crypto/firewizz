@@ -4,13 +4,14 @@ use firewizz::proxy::{Proxy, Upstream};
 use firewizz::reload;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 const HELP: &str = concat!(
     "Firewizz — OpenAPI request-allowlist reverse proxy (development)\n",
-    "Usage: firewizz [--help | --version | check [--config <path>] | serve [--config <path>]]\n",
+    "Usage: firewizz [--help | --version | check [--config <path>] | health [--config <path>] | serve [--config <path>]]\n",
     "Default configuration: /etc/firewizz/firewizz.toml\n",
     "Development build: not production ready until the M5 and M6 release gates pass."
 );
@@ -18,6 +19,7 @@ const HELP: &str = concat!(
 const RUNTIME_FAILURE: u8 = 1;
 const USAGE_ERROR: u8 = 2;
 const INVALID_POLICY: u8 = 3;
+const HEALTH_TIMEOUT: Duration = Duration::from_millis(500);
 /// Bounded wait for queued events after the listener has drained.
 const EVENT_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Bounded wait for an abandoned reload compile at exit; it holds no event sink.
@@ -60,6 +62,30 @@ fn check(path: &Path) -> ExitCode {
         checked.digest_hex()
     );
     ExitCode::SUCCESS
+}
+
+fn health(path: &Path) -> ExitCode {
+    let checked = match CheckedPolicy::load(path) {
+        Ok(checked) => checked,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(RUNTIME_FAILURE);
+        }
+    };
+    let mut address = checked.config().listen();
+    if address.ip().is_unspecified() {
+        address.set_ip(match address.ip() {
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        });
+    }
+    match TcpStream::connect_timeout(&address, HEALTH_TIMEOUT) {
+        Ok(stream) => {
+            drop(stream);
+            ExitCode::SUCCESS
+        }
+        Err(error) => runtime_failure(&format!("not ready: {}", error.kind())),
+    }
 }
 
 fn runtime_failure(message: &str) -> ExitCode {
@@ -176,9 +202,10 @@ fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         Some("--version" | "-V") if args.next().is_none() => {
             println!("firewizz {}", env!("CARGO_PKG_VERSION"));
         }
-        Some(command @ ("check" | "serve")) => {
+        Some(command @ ("check" | "health" | "serve")) => {
             return match config_path(args) {
                 Ok(path) if command == "check" => check(Path::new(&path)),
+                Ok(path) if command == "health" => health(Path::new(&path)),
                 Ok(path) => serve(Path::new(&path)),
                 Err(code) => code,
             };
