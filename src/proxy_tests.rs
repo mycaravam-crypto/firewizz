@@ -491,12 +491,12 @@ async fn saturated_connections_are_bounded_and_admission_recovers() {
     for _ in 0..20 {
         let mut extra = TcpStream::connect(proxy.address).await.unwrap();
         let mut byte = [0; 1];
-        match timeout(Duration::from_millis(50), extra.read(&mut byte)).await {
-            Ok(Ok(0) | Err(_)) => {
-                rejected = true;
-                break;
-            }
-            _ => {}
+        if matches!(
+            timeout(Duration::from_millis(50), extra.read(&mut byte)).await,
+            Ok(Ok(0) | Err(_))
+        ) {
+            rejected = true;
+            break;
         }
     }
     assert!(rejected);
