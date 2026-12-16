@@ -1,14 +1,44 @@
+use firewizz::config::{CheckedPolicy, DEFAULT_CONFIG, Mode};
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::ExitCode;
 
 const HELP: &str = concat!(
     "Firewizz — OpenAPI request-allowlist reverse proxy (development)\n",
-    "Usage: firewizz [--help | --version]\n",
+    "Usage: firewizz [--help | --version | check [--config <path>]]\n",
+    "Default configuration: /etc/firewizz/firewizz.toml\n",
     "No firewall or network listener is implemented yet."
 );
 
-/// Exit status for invalid command-line arguments (see README exit-code table).
 const USAGE_ERROR: u8 = 2;
+const INVALID_POLICY: u8 = 3;
+
+fn usage_error() -> ExitCode {
+    eprintln!("error: invalid arguments; see --help");
+    ExitCode::from(USAGE_ERROR)
+}
+
+fn check(path: &Path) -> ExitCode {
+    let checked = match CheckedPolicy::load(path) {
+        Ok(checked) => checked,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(INVALID_POLICY);
+        }
+    };
+    println!(
+        "policy valid: {} operations; digest={}",
+        checked.policy().operations().count(),
+        checked.digest_hex()
+    );
+    if checked.policy().declares_security() {
+        eprintln!("warning: authentication and authorization remain the backend's responsibility");
+    }
+    if checked.config().mode() == Mode::Observe {
+        eprintln!("warning: configuration explicitly selects observe mode");
+    }
+    ExitCode::SUCCESS
+}
 
 fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let mut args = args.into_iter();
@@ -16,21 +46,26 @@ fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         println!("{HELP}");
         return ExitCode::SUCCESS;
     };
-    if args.next().is_some() {
-        eprintln!("error: expected at most one argument; see --help");
-        return ExitCode::from(USAGE_ERROR);
-    }
-
-    // Non-UTF-8 arguments map to `None` and are rejected like any unknown argument.
     match arg.to_str() {
-        Some("--help" | "-h") => println!("{HELP}"),
-        Some("--version" | "-V") => println!("firewizz {}", env!("CARGO_PKG_VERSION")),
-        _ => {
-            eprintln!("error: unknown argument; see --help");
-            return ExitCode::from(USAGE_ERROR);
+        Some("--help" | "-h") if args.next().is_none() => println!("{HELP}"),
+        Some("--version" | "-V") if args.next().is_none() => {
+            println!("firewizz {}", env!("CARGO_PKG_VERSION"));
         }
+        Some("check") => match args.next() {
+            None => return check(Path::new(DEFAULT_CONFIG)),
+            Some(option) if option == "--config" => {
+                let Some(path) = args.next() else {
+                    return usage_error();
+                };
+                if path.is_empty() || args.next().is_some() {
+                    return usage_error();
+                }
+                return check(Path::new(&path));
+            }
+            _ => return usage_error(),
+        },
+        _ => return usage_error(),
     }
-
     ExitCode::SUCCESS
 }
 
