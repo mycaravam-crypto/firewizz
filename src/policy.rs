@@ -473,8 +473,10 @@ fn compile_operation(
     };
     let method = Method::from_bytes(method.to_ascii_uppercase().as_bytes())
         .map_err(|_| CompileError::new(&location, "invalid method"))?;
+    let cookie_names = parameters.cookie_names();
     let gate = ApiMethod::parse(&method)
         .and_then(|api| gate::Operation::new(api, template).ok())
+        .map(|operation| operation.with_cookie_names(cookie_names))
         .ok_or_else(|| CompileError::new(&location, "invalid operation"))?;
     Ok(Operation {
         method,
