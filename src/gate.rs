@@ -1,0 +1,303 @@
+//! The transport may forward only an explicit decision from a compiled policy.
+
+use crate::route::{Route, RouteError, match_route};
+use bytes::Bytes;
+use http::{Method, Request};
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Enforce,
+    Observe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum ApiMethod {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Options,
+}
+
+impl ApiMethod {
+    pub fn parse(method: &Method) -> Option<Self> {
+        match method.as_str() {
+            "GET" => Some(Self::Get),
+            "HEAD" => Some(Self::Head),
+            "POST" => Some(Self::Post),
+            "PUT" => Some(Self::Put),
+            "PATCH" => Some(Self::Patch),
+            "DELETE" => Some(Self::Delete),
+            "OPTIONS" => Some(Self::Options),
+            _ => None,
+        }
+    }
+}
+
+/// A policy-defined operation, never constructed from a client request.
+#[derive(Debug)]
+pub struct Operation {
+    method: ApiMethod,
+    template: String,
+    route: Route,
+}
+
+impl Operation {
+    pub fn new(method: ApiMethod, template: &str) -> Result<Self, RouteError> {
+        Ok(Self {
+            method,
+            template: template.to_owned(),
+            route: Route::compile(template)?,
+        })
+    }
+
+    pub fn template(&self) -> &str {
+        &self.template
+    }
+
+    fn matches(&self, request: &Request<Bytes>) -> bool {
+        ApiMethod::parse(request.method()) == Some(self.method)
+            && match_route(std::slice::from_ref(&self.route), request.uri().path()) == Ok(Some(0))
+    }
+}
+
+/// The compiler supplies the SHA-256 digest of the active policy/configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PolicyDigest([u8; 32]);
+
+impl PolicyDigest {
+    pub fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn hex(self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut result = String::with_capacity(64);
+        for byte in self.0 {
+            result.push(char::from(HEX[usize::from(byte >> 4)]));
+            result.push(char::from(HEX[usize::from(byte & 15)]));
+        }
+        result
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyRejection {
+    UnknownRoute,
+    MethodNotAllowed,
+    InvalidParameter,
+    InvalidMediaType,
+    InvalidJson,
+    ValidationLimit,
+    Internal,
+}
+
+#[derive(Debug)]
+pub enum Verdict<'a> {
+    Allow(&'a Operation),
+    /// Only after complete, unambiguous JSON parsing and all other checks.
+    /// This is the only violation observe mode can forward.
+    BodySchemaViolation(&'a Operation),
+    Deny {
+        operation: Option<&'a Operation>,
+        reason: PolicyRejection,
+    },
+}
+
+/// Implemented by M2's immutable compiled policy. No permissive default exists.
+/// Input is the complete, bounded request representation intended for forwarding.
+pub trait RequestPolicy: Send + Sync {
+    fn digest(&self) -> PolicyDigest;
+    fn validate(&self, request: &Request<Bytes>) -> Verdict<'_>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Allow,
+    Block,
+    WouldBlock,
+}
+
+/// Version 1 event reason codes. Never serialize parser error text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Allowed,
+    UnknownRoute,
+    MethodNotAllowed,
+    InvalidParameter,
+    InvalidMediaType,
+    InvalidJson,
+    BodySchemaViolation,
+    ValidationLimit,
+    PolicyFailure,
+    InvalidRequest,
+    InvalidFraming,
+    InvalidHost,
+    UnsupportedMethod,
+    UnsupportedEncoding,
+    UnsupportedExpectation,
+    UriTooLong,
+    RequestTooLarge,
+    RequestTimeout,
+    UpstreamUnavailable,
+    UpstreamTimeout,
+    ResponseInterrupted,
+    ConnectionLimit,
+    TransportFailure,
+}
+
+impl From<PolicyRejection> for Reason {
+    fn from(rejection: PolicyRejection) -> Self {
+        match rejection {
+            PolicyRejection::UnknownRoute => Self::UnknownRoute,
+            PolicyRejection::MethodNotAllowed => Self::MethodNotAllowed,
+            PolicyRejection::InvalidParameter => Self::InvalidParameter,
+            PolicyRejection::InvalidMediaType => Self::InvalidMediaType,
+            PolicyRejection::InvalidJson => Self::InvalidJson,
+            PolicyRejection::ValidationLimit => Self::ValidationLimit,
+            PolicyRejection::Internal => Self::PolicyFailure,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Assessment<'a> {
+    pub(crate) action: Action,
+    pub(crate) reason: Reason,
+    pub(crate) operation: Option<&'a Operation>,
+}
+
+pub(crate) fn assess<'a>(
+    mode: Mode,
+    request: &Request<Bytes>,
+    verdict: Verdict<'a>,
+) -> Assessment<'a> {
+    let (action, reason, operation) = match verdict {
+        Verdict::Allow(operation) if operation.matches(request) => {
+            (Action::Allow, Reason::Allowed, Some(operation))
+        }
+        Verdict::BodySchemaViolation(operation) if operation.matches(request) => (
+            if mode == Mode::Observe {
+                Action::WouldBlock
+            } else {
+                Action::Block
+            },
+            Reason::BodySchemaViolation,
+            Some(operation),
+        ),
+        Verdict::Deny { operation, reason } => (
+            Action::Block,
+            reason.into(),
+            operation.filter(|operation| operation.matches(request)),
+        ),
+        _ => (Action::Block, Reason::PolicyFailure, None),
+    };
+    Assessment {
+        action,
+        reason,
+        operation,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> Request<Bytes> {
+        Request::builder()
+            .method("POST")
+            .uri("/items/42")
+            .body(Bytes::new())
+            .unwrap()
+    }
+
+    #[test]
+    fn observe_relaxes_only_body_schema_violations() {
+        let operation = Operation::new(ApiMethod::Post, "/items/{id}").unwrap();
+        let request = request();
+        assert_eq!(Mode::default(), Mode::Enforce);
+        for mode in [Mode::Enforce, Mode::Observe] {
+            assert_eq!(
+                assess(mode, &request, Verdict::Allow(&operation)).action,
+                Action::Allow
+            );
+            for reason in [
+                PolicyRejection::UnknownRoute,
+                PolicyRejection::MethodNotAllowed,
+                PolicyRejection::InvalidParameter,
+                PolicyRejection::InvalidMediaType,
+                PolicyRejection::InvalidJson,
+                PolicyRejection::ValidationLimit,
+                PolicyRejection::Internal,
+            ] {
+                let decision = assess(
+                    mode,
+                    &request,
+                    Verdict::Deny {
+                        operation: None,
+                        reason,
+                    },
+                );
+                assert_eq!(decision.action, Action::Block);
+                assert_eq!(decision.reason, Reason::from(reason));
+            }
+        }
+        assert_eq!(
+            assess(
+                Mode::Enforce,
+                &request,
+                Verdict::BodySchemaViolation(&operation)
+            )
+            .action,
+            Action::Block
+        );
+        assert_eq!(
+            assess(
+                Mode::Observe,
+                &request,
+                Verdict::BodySchemaViolation(&operation)
+            )
+            .action,
+            Action::WouldBlock
+        );
+    }
+
+    #[test]
+    fn inconsistent_policy_results_fail_closed() {
+        let request = request();
+        for operation in [
+            Operation::new(ApiMethod::Get, "/items/{id}").unwrap(),
+            Operation::new(ApiMethod::Post, "/other/{id}").unwrap(),
+        ] {
+            for mode in [Mode::Enforce, Mode::Observe] {
+                for verdict in [
+                    Verdict::Allow(&operation),
+                    Verdict::BodySchemaViolation(&operation),
+                ] {
+                    let result = assess(mode, &request, verdict);
+                    assert_eq!(result.action, Action::Block);
+                    assert_eq!(result.reason, Reason::PolicyFailure);
+                    assert!(result.operation.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn operation_and_digest_are_bounded_metadata() {
+        assert!(Operation::new(ApiMethod::Post, "/items/{").is_err());
+        let operation = Operation::new(ApiMethod::Get, "/items/{id}").unwrap();
+        assert_eq!(operation.template(), "/items/{id}");
+        assert_eq!(PolicyDigest::new([0xab; 32]).hex(), "ab".repeat(32));
+        assert_eq!(ApiMethod::parse(&Method::CONNECT), None);
+        assert_eq!(ApiMethod::parse(&Method::TRACE), None);
+    }
+}
