@@ -37,7 +37,8 @@ fn segments(path: &str) -> Result<Vec<&str>, RouteError> {
                 || *part == "."
                 || *part == ".."
                 || !part.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'{' | b'}')
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b'-' | b'_' | b'.' | b'~' | b'{' | b'}')
                 })
         })
     {
@@ -53,7 +54,9 @@ impl Route {
             if let Some(name) = part.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
                 if name.is_empty()
                     || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    || compiled.iter().any(|s| matches!(s, Segment::Parameter(n) if n == name))
+                    || compiled
+                        .iter()
+                        .any(|s| matches!(s, Segment::Parameter(n) if n == name))
                 {
                     return Err(RouteError::InvalidTemplate);
                 }
@@ -69,22 +72,26 @@ impl Route {
 
     fn overlaps(&self, other: &Self) -> bool {
         self.segments.len() == other.segments.len()
-            && self.segments.iter().zip(&other.segments).all(|(a, b)| {
-                match (a, b) {
+            && self
+                .segments
+                .iter()
+                .zip(&other.segments)
+                .all(|(a, b)| match (a, b) {
                     (Segment::Literal(a), Segment::Literal(b)) => a == b,
                     _ => true,
-                }
-            })
+                })
     }
 
     fn matches(&self, parts: &[&str]) -> bool {
         self.segments.len() == parts.len()
-            && self.segments.iter().zip(parts).all(|(segment, part)| {
-                match segment {
-                    Segment::Literal(literal) => literal == part,
+            && self
+                .segments
+                .iter()
+                .zip(parts)
+                .all(|(segment, part)| match segment {
+                    Segment::Literal(literal) => literal.as_str() == *part,
                     Segment::Parameter(_) => true,
-                }
-            })
+                })
     }
 }
 
@@ -144,12 +151,27 @@ mod tests {
     fn ambiguous_or_unsupported_paths_are_rejected() {
         let routes = compile_routes(&["/items/{id}"]).unwrap();
         for path in [
-            "/items/%2F", "/items/%00", "/items/%ZZ", "/items/%41",
-            "/items/..", "/items/.", "/items//a", "/items/a/",
-            "/items/a;b", "/items/a?x=1", "/items/a#b", "/items/ä",
-            "/items/{id}", "http://example.test/items/a", "*",
+            "/items/%2F",
+            "/items/%00",
+            "/items/%ZZ",
+            "/items/%41",
+            "/items/..",
+            "/items/.",
+            "/items//a",
+            "/items/a/",
+            "/items/a;b",
+            "/items/a?x=1",
+            "/items/a#b",
+            "/items/ä",
+            "/items/{id}",
+            "http://example.test/items/a",
+            "*",
         ] {
-            assert_eq!(match_route(&routes, path), Err(RouteError::InvalidPath), "{path}");
+            assert_eq!(
+                match_route(&routes, path),
+                Err(RouteError::InvalidPath),
+                "{path}"
+            );
         }
     }
 
