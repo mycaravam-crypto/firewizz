@@ -5,12 +5,13 @@ use crate::gate::{
     Action, ApiMethod, Assessment, Mode, PolicyDigest, Reason, RequestPolicy, assess,
 };
 use crate::head::admit;
+use crate::parameters::BROWSER_METADATA;
 use crate::reload::ReloadRejection;
 use crate::response::{AbortOnDrop, ResponseBody, stream};
 use crate::transport::{Limits, prepare, strip_hop_headers};
 use bytes::Bytes;
 use http::header::{CONNECTION, CONTENT_TYPE, UPGRADE};
-use http::{HeaderValue, Request, Response, StatusCode};
+use http::{HeaderMap, HeaderValue, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -274,6 +275,7 @@ impl Proxy {
                     },
                     response.status(),
                     None,
+                    Vec::new(),
                 );
                 return response;
             }
@@ -288,15 +290,17 @@ impl Proxy {
         }
         if assessment.action == Action::Block {
             let response = rejection(assessment.reason);
-            self.record(context, assessment, response.status(), None);
+            self.record(context, assessment, response.status(), None, Vec::new());
             return response;
         }
 
+        let mut request = request;
+        let metadata = browser_metadata(request.headers_mut(), self.mode);
         let (response, failure) = match self.forward(request, deadline, context).await {
             Ok(response) => (response, None),
             Err(reason) => (rejection(reason), Some(reason)),
         };
-        self.record(context, assessment, response.status(), failure);
+        self.record(context, assessment, response.status(), failure, metadata);
         response
     }
 
@@ -306,6 +310,7 @@ impl Proxy {
         assessment: Assessment<'_>,
         status: StatusCode,
         upstream_failure: Option<Reason>,
+        metadata_headers: Vec<&'static str>,
     ) {
         self.events.emit(
             context.digest,
@@ -319,6 +324,7 @@ impl Proxy {
                 duration_ms: u64::try_from(context.started.elapsed().as_millis())
                     .unwrap_or(u64::MAX),
                 upstream_failure,
+                metadata_headers,
             }),
         );
     }
@@ -370,6 +376,23 @@ impl Proxy {
         );
         Ok(Response::from_parts(parts, body))
     }
+}
+
+/// Names of the browser metadata headers the client sent. Enforce removes them
+/// before forwarding; observe forwards the request unchanged and only reports
+/// them, so a learning-mode deployment shows what enforce would withhold.
+fn browser_metadata(headers: &mut HeaderMap, mode: Mode) -> Vec<&'static str> {
+    let present: Vec<_> = BROWSER_METADATA
+        .iter()
+        .copied()
+        .filter(|name| headers.contains_key(*name))
+        .collect();
+    if mode == Mode::Enforce {
+        for name in &present {
+            headers.remove(*name);
+        }
+    }
+    present
 }
 
 fn rejection(reason: Reason) -> Response<ResponseBody> {

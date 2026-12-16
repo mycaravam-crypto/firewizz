@@ -10,8 +10,9 @@ const MAX_QUERY_BYTES: usize = 2048;
 // Transport and backend authentication fields are outside the application
 // parameter contract. M3 validates framing, removes forwarding metadata,
 // and rewrites Host before invoking the policy. The second group is
-// metadata every browser attaches to fetch/XHR requests (#24): passed
-// through unvalidated like User-Agent; the backend owns any use of it.
+// metadata every browser attaches to fetch/XHR requests (#24). Clients may
+// send it; in enforce mode the names in BROWSER_METADATA never reach the
+// backend.
 const INFRASTRUCTURE: &[&str] = &[
     "host",
     "content-length",
@@ -23,6 +24,28 @@ const INFRASTRUCTURE: &[&str] = &[
     "user-agent",
     "accept-language",
     "origin",
+    "referer",
+    "cache-control",
+    "pragma",
+    "priority",
+    "dnt",
+    "sec-gpc",
+    "sec-fetch-site",
+    "sec-fetch-mode",
+    "sec-fetch-dest",
+    "sec-fetch-user",
+    "sec-ch-ua",
+    "sec-ch-ua-mobile",
+    "sec-ch-ua-platform",
+];
+
+/// Client metadata the backend does not need: admitted so browsers work, but
+/// removed before forwarding in enforce mode, so its unvalidated values never
+/// reach the application (#26 A1). Origin, Accept and Accept-Encoding stay:
+/// CORS and content negotiation depend on them.
+pub(crate) const BROWSER_METADATA: &[&str] = &[
+    "user-agent",
+    "accept-language",
     "referer",
     "cache-control",
     "pragma",
@@ -322,6 +345,22 @@ mod tests {
         assert!(!params.valid("/items/1", None, &headers));
         headers.remove("x-tenant");
         assert!(!params.valid("/items/1", None, &headers));
+    }
+
+    #[test]
+    fn stripped_metadata_is_admitted_and_excludes_negotiation_headers() {
+        for name in BROWSER_METADATA {
+            assert!(INFRASTRUCTURE.contains(name), "{name}");
+        }
+        for kept in [
+            "origin",
+            "accept",
+            "accept-encoding",
+            "authorization",
+            "cookie",
+        ] {
+            assert!(!BROWSER_METADATA.contains(&kept), "{kept}");
+        }
     }
 
     #[test]
