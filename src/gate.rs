@@ -46,6 +46,7 @@ pub struct Operation {
     method: ApiMethod,
     template: String,
     route: Route,
+    cookie_names: Vec<String>,
 }
 
 impl Operation {
@@ -54,7 +55,17 @@ impl Operation {
             method,
             template: template.to_owned(),
             route: Route::compile(template)?,
+            cookie_names: Vec::new(),
         })
+    }
+
+    pub fn with_cookie_names(mut self, names: Vec<String>) -> Self {
+        self.cookie_names = names;
+        self
+    }
+
+    pub fn cookie_names(&self) -> &[String] {
+        &self.cookie_names
     }
 
     pub fn template(&self) -> &str {
