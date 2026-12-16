@@ -53,7 +53,7 @@ In a second terminal, start Firewizz:
 ./target/release/firewizz serve --config quickstart/firewizz.toml
 ```
 
-`serve` runs the same check before binding, so an invalid policy never opens the listener. Events are written to stdout as JSON lines.
+`serve` runs the same check before binding, so an invalid policy never opens the listener. Events are written to stdout as JSON lines. In another terminal, `./target/release/firewizz health --config quickstart/firewizz.toml` exits 0 once the policy is valid and the listener accepts connections; otherwise it exits 1. The probe has a fixed 500 ms timeout and maps wildcard listen addresses to loopback.
 
 ## 5. Send requests
 
