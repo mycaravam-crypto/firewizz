@@ -14,7 +14,7 @@ firewizz check
 firewizz check --config ./firewizz/firewizz.toml
 ```
 
-A successful check reports the operation count and 64-character SHA-256 digest. It does not open a port, contact the backend or retrieve any references. Exit codes: 0 success, 2 invalid command usage, 3 invalid/unreadable config or policy. Help/version remain unchanged. Configuration and policy errors go to stderr; compile errors contain a JSON pointer to the rejected contract location. Parse errors do not echo the input.
+A successful check reports the operation count and 64-character SHA-256 digest. It does not open a port, contact the backend or retrieve any references. Exit codes: 0 success, 2 invalid command usage, 3 invalid/unreadable config or policy. Help/version remain unchanged. Configuration and policy errors go to stderr; compile errors contain a JSON pointer to the rejected contract location. Path items and operations compile independently, so `check` and a rejected `serve` start print one `error: invalid policy: <pointer>: <message>` line per error, ordered by path and then method, up to 100 lines followed by `error: invalid policy: N more errors omitted`. Document-wide errors (OpenAPI version, `info`, `servers`, `components`, top-level `security`, `$ref` targets, route syntax and ambiguity, the 512-operation limit and the shared schema-complexity budget) stop compilation where they occur. A rejected SIGHUP reload logs one line: the first error and how many more were found. A policy with any error is rejected; nothing is served from a partially compiled policy. Parse errors do not echo the input.
 
 ## Configuration
 

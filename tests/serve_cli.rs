@@ -55,6 +55,18 @@ impl Drop for Fixture {
     }
 }
 
+/// The example policy with an error in one operation only; every other
+/// operation compiles, so nothing structural stops the compile early.
+fn one_invalid_operation() -> String {
+    let spec = include_str!("../examples/openapi.yaml");
+    let changed = spec.replace(
+        "          description: Deleted\n",
+        "          description: Deleted\n      typo: true\n",
+    );
+    assert_ne!(changed, spec);
+    changed
+}
+
 /// A port that was free a moment ago; the listener is released for the child.
 fn free_port() -> SocketAddr {
     TcpListener::bind("127.0.0.1:0")
@@ -77,14 +89,16 @@ fn wait_for_output(mut child: Child, limit: Duration) -> Output {
 
 #[test]
 fn invalid_policy_exits_before_binding() {
-    let listen = free_port();
-    let fixture = Fixture::new(listen, free_port());
-    fs::write(fixture.0.join("openapi.yaml"), "openapi: 3.1.0").unwrap();
-    let output = fixture.run();
-    assert_eq!(output.status.code(), Some(3));
-    assert!(output.stdout.is_empty(), "no events before a valid policy");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid policy"));
-    assert!(TcpStream::connect(listen).is_err());
+    for policy in ["openapi: 3.1.0".to_owned(), one_invalid_operation()] {
+        let listen = free_port();
+        let fixture = Fixture::new(listen, free_port());
+        fs::write(fixture.0.join("openapi.yaml"), policy).unwrap();
+        let output = fixture.run();
+        assert_eq!(output.status.code(), Some(3));
+        assert!(output.stdout.is_empty(), "no events before a valid policy");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("invalid policy"));
+        assert!(TcpStream::connect(listen).is_err());
+    }
 }
 
 #[test]
@@ -269,6 +283,11 @@ fn sighup_reloads_a_valid_policy_and_keeps_serving_on_rejection() {
 
     // An invalid policy is rejected; the reloaded policy stays in force.
     replace(&fixture.0.join("openapi.yaml"), "openapi: 3.1.0\n");
+    signal(&child, "-HUP");
+    let rejected = wait_for("policy_reload_rejected");
+    assert_eq!(rejected["reason"], "invalid_policy");
+    assert_eq!(rejected["policy_digest"], active.as_str());
+    replace(&fixture.0.join("openapi.yaml"), &one_invalid_operation());
     signal(&child, "-HUP");
     let rejected = wait_for("policy_reload_rejected");
     assert_eq!(rejected["reason"], "invalid_policy");

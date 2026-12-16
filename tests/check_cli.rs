@@ -106,3 +106,40 @@ fn generated_json_policy_warns_about_narrowed_media_types() {
     assert!(String::from_utf8_lossy(&output.stdout).starts_with("policy valid: 2 operations;"));
     assert!(String::from_utf8_lossy(&output.stderr).contains("admit only application/json"));
 }
+
+#[test]
+fn check_lists_every_policy_error_with_its_pointer() {
+    let fixture = Fixture::new();
+    let mut paths = String::new();
+    for index in 0..102 {
+        paths.push_str(&format!(
+            "  /r{index:03}:\n    get:\n      responses: {{}}\n"
+        ));
+    }
+    fs::write(
+        fixture.0.join("openapi.yaml"),
+        format!(
+            "openapi: 3.0.3\ninfo:\n  title: t\n  version: '1'\npaths:\n  /a:\n    get:\n      typo: true\n      responses:\n        '200':\n          description: ok\n{paths}"
+        ),
+    )
+    .unwrap();
+    let output = fixture.check();
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let lines: Vec<_> = stderr.lines().collect();
+    assert_eq!(lines.len(), 101, "{stderr}");
+    assert_eq!(
+        lines[0],
+        "error: invalid policy: /paths/~1a/get/typo: unsupported field"
+    );
+    assert_eq!(
+        lines[1],
+        "error: invalid policy: /paths/~1r000/get: nonempty responses required"
+    );
+    assert_eq!(
+        lines[99],
+        "error: invalid policy: /paths/~1r098/get: nonempty responses required"
+    );
+    assert_eq!(lines[100], "error: invalid policy: 3 more errors omitted");
+}

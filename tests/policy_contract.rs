@@ -1,5 +1,5 @@
 //! Independent contract expectations for the supported OpenAPI profile.
-use firewizz::policy::{Decision, Policy, Reason};
+use firewizz::policy::{Decision, MAX_REPORTED_ERRORS, Policy, PolicyError, Reason};
 use http::{HeaderMap, HeaderValue, Method};
 use serde_json::json;
 
@@ -249,6 +249,8 @@ fn policy_rejects_unsupported_and_ambiguous_contracts_at_startup() {
     let error = Policy::compile(&serde_json::to_vec(&typo).unwrap())
         .err()
         .unwrap();
+    assert_eq!(error.errors().len(), 1);
+    let error = &error.errors()[0];
     assert!(error.pointer.ends_with("/maxLenght"));
     assert!(error.pointer.contains("/paths/~1items/"));
 }
@@ -339,4 +341,142 @@ fn swashbuckle_generated_contract_compiles_and_is_enforced() {
     for query in ["from=14.12.2026", "teamId=all", "from=2026-12-14T00%3A00"] {
         expect_denied(board(query), Reason::InvalidParameter);
     }
+}
+
+fn compile_errors(spec: &serde_json::Value) -> PolicyError {
+    Policy::compile(&serde_json::to_vec(spec).unwrap())
+        .err()
+        .expect("policy must be rejected")
+}
+
+fn reported(error: &PolicyError) -> Vec<(String, &'static str)> {
+    error
+        .errors()
+        .iter()
+        .map(|error| (error.pointer.clone(), error.message))
+        .collect()
+}
+
+#[test]
+fn every_operation_error_is_reported_in_one_compile() {
+    let ok = json!({"responses":{"200":{"description":"ok"}}});
+    let spec = json!({
+        "openapi":"3.0.3",
+        "info":{"title":"test","version":"1"},
+        "paths":{
+            "/a":{"get":ok, "delete":{"typo":true,"responses":{"204":{"description":"ok"}}}},
+            "/b":{"get":{"responses":{}}, "post":{
+                "requestBody":{"content":{"application/json":{"schema":{"type":"string","maxLenght":2}}}},
+                "responses":{"200":{"description":"ok"}}
+            }},
+            "/c":{"get":ok},
+            "/d":"not an object",
+            "/e":{"summary":"no operations"}
+        }
+    });
+    let error = compile_errors(&spec);
+    assert_eq!(
+        reported(&error),
+        [
+            ("/paths/~1a/delete/typo".to_owned(), "unsupported field"),
+            ("/paths/~1b/get".to_owned(), "nonempty responses required"),
+            (
+                "/paths/~1b/post/requestBody/content/application~1json/schema/maxLenght".to_owned(),
+                "unsupported schema keyword"
+            ),
+            ("/paths/~1d".to_owned(), "expected object"),
+            ("/paths/~1e".to_owned(), "route has no supported operations"),
+        ]
+    );
+    assert_eq!(error.omitted(), 0);
+    assert_eq!(
+        error.to_string(),
+        "/paths/~1a/delete/typo: unsupported field (and 4 more errors)"
+    );
+}
+
+#[test]
+fn reported_errors_are_capped_and_the_rest_counted() {
+    let mut paths = serde_json::Map::new();
+    for index in 0..MAX_REPORTED_ERRORS + 30 {
+        paths.insert(format!("/r{index:03}"), json!({"get":{"responses":{}}}));
+    }
+    let spec = json!({"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":paths});
+    let error = compile_errors(&spec);
+    assert_eq!(error.errors().len(), MAX_REPORTED_ERRORS);
+    assert_eq!(error.omitted(), 30);
+    assert_eq!(error.errors()[0].pointer, "/paths/~1r000/get");
+    assert_eq!(
+        error.errors()[MAX_REPORTED_ERRORS - 1].pointer,
+        format!("/paths/~1r{:03}/get", MAX_REPORTED_ERRORS - 1)
+    );
+}
+
+#[test]
+fn structural_errors_stop_before_operations_are_compiled() {
+    let bad = json!({"get":{"responses":{}}});
+    let mut spec = json!({
+        "openapi":"3.1.0",
+        "info":{"title":"t","version":"1"},
+        "paths":{"/a":bad, "/b":bad}
+    });
+    assert_eq!(
+        reported(&compile_errors(&spec)),
+        [("/openapi".to_owned(), "only OpenAPI 3.0.x supported")]
+    );
+    spec["openapi"] = json!("3.0.3");
+    spec["paths"]["/{x}{y}"] = bad.clone();
+    assert_eq!(
+        reported(&compile_errors(&spec)),
+        [("/paths/~1{x}{y}".to_owned(), "invalid route")]
+    );
+}
+
+#[test]
+fn a_structural_limit_ends_the_report_after_earlier_errors() {
+    let mut paths = serde_json::Map::new();
+    paths.insert("/a".to_owned(), json!({"get":{"responses":{}}}));
+    let ok = json!({"responses":{"200":{"description":"ok"}}});
+    // More operations than the policy limit, all after the bad one.
+    for index in 0..80 {
+        let item: serde_json::Map<_, _> =
+            ["get", "head", "post", "put", "patch", "delete", "options"]
+                .iter()
+                .map(|method| ((*method).to_owned(), ok.clone()))
+                .collect();
+        paths.insert(format!("/b{index:02}"), item.into());
+    }
+    let spec = json!({"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":paths});
+    assert_eq!(
+        reported(&compile_errors(&spec)),
+        [
+            ("/paths/~1a/get".to_owned(), "nonempty responses required"),
+            ("/paths".to_owned(), "operation limit"),
+        ]
+    );
+}
+
+#[test]
+fn a_spent_schema_budget_ends_the_report_instead_of_repeating() {
+    let properties: serde_json::Map<_, _> = (0..200)
+        .map(|index| (format!("p{index}"), json!({"type":"string","maxLength":5})))
+        .collect();
+    let operation = json!({
+        "requestBody":{"content":{"application/json":{"schema":{
+            "type":"object","properties":properties,"additionalProperties":false
+        }}}},
+        "responses":{"200":{"description":"ok"}}
+    });
+    let mut paths = serde_json::Map::new();
+    paths.insert("/a".to_owned(), json!({"get":{"responses":{}}}));
+    for index in 0..25 {
+        paths.insert(format!("/s{index:02}"), json!({"post":operation}));
+    }
+    let spec = json!({"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":paths});
+    let error = compile_errors(&spec);
+    let reported = reported(&error);
+    assert_eq!(reported.len(), 2, "{reported:?}");
+    assert_eq!(reported[0].0, "/paths/~1a/get");
+    assert_eq!(reported[1].1, "schema complexity limit");
+    assert_eq!(error.omitted(), 0);
 }

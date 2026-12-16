@@ -129,6 +129,11 @@ impl<'a> Compiler<'a> {
         Self { document, count: 0 }
     }
 
+    /// True once the document-wide schema budget is spent.
+    pub(crate) fn exhausted(&self) -> bool {
+        self.count > MAX_SCHEMAS
+    }
+
     pub(crate) fn compile(&mut self, value: &Value, pointer: &str) -> Result<Schema, CompileError> {
         let (kind, normalized) = self.expand(value, pointer, 0, &mut Vec::new())?;
         let validator = jsonschema::draft4::options()
