@@ -66,6 +66,7 @@ Help, version and check success go to stdout; errors and configuration warnings 
 - [Security boundaries and threat model](docs/SECURITY.md)
 - [Verification and release criteria](docs/TESTING.md)
 - [Engineering instructions](AGENTS.md)
+- [Versioning and releases](docs/RELEASING.md)
 - [Implementation backlog](https://github.com/mycaravam-crypto/firewizz/issues)
 
 ## License

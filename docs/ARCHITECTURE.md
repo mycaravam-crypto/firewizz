@@ -33,8 +33,12 @@ CLI: help/version and offline `firewizz check [--config <path>]`. Serve remains 
 
 ## Errors
 
-Use standard HTTP status semantics: 404 unknown route, 405 unsupported method (with appropriate Allow header), 400 invalid request, 415 unsupported media type, 413 oversized body, 502/504 upstream failure/timeout. Define consistent handling for other limits (for example 408, 411, 414, 431) and internal failures (500, never forwarded). Distinguishing 404 from 405 and sending `Allow` discloses which routes exist to unauthenticated clients; M3 records whether that is accepted or replaced by a uniform response. After a denial with unread body data, close the connection instead of draining unbounded input. External errors contain no input values or schema excerpts. An internal validation failure is not an allow decision.
+Use standard HTTP status semantics: 404 unknown route, 405 unsupported method (with appropriate Allow header), 400 invalid request, 415 unsupported media type, 413 oversized body, 502/504 upstream failure/timeout. Define consistent handling for other limits (for example 408, 411, 414, 431) and internal failures (500, never forwarded). Distinguishing 404 from 405 and sending `Allow` discloses which routes exist to unauthenticated clients; M3 therefore answers both unknown routes and undeclared methods with a uniform 404 (see [PROXY.md](PROXY.md#rejection-behavior)). After a denial with unread body data, close the connection instead of draining unbounded input. External errors contain no input values or schema excerpts. An internal validation failure is not an allow decision.
 
 ## Resource envelope
 
 Bound header/body size, policy file size, reference expansion, schema complexity, concurrent requests, connection pool, validation work, read/write deadlines and event queue. Account for aggregate memory, not just per-request limits. M5 sets numeric release budgets from reproducible measurements; no unmeasured performance promises.
+
+## Implementation detail
+
+See [reverse proxy and operational events](PROXY.md) for the M3/M4 draft's request lifecycle, limits, reason codes, and integration gates.

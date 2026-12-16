@@ -1,0 +1,80 @@
+# Reverse proxy and operational events
+
+Status: M3/M4 implementation submitted for verification. M2.1 (parser spike and route compiler) is merged; the compiled OpenAPI policy is still pending. The library transport runs against a test-only policy fixture. The CLI must not expose a production listener until M2 supplies a verified compiled policy and configuration. This document describes the implementation, not a production-ready release.
+
+## Request lifecycle
+
+1. Admit one HTTP/1.1 request per connection. Bound the raw header size and read deadline.
+2. Use the same pinned httparse parser as Hyper to inspect raw framing before Hyper can normalize duplicate Content-Length or combined Transfer-Encoding/Content-Length. Require CRLF and reject obsolete folding. Replay all original bytes unchanged into Hyper. Keep-alive is disabled so a second request cannot bypass pre-admission.
+3. Accept origin-form targets only; reject unsupported methods, ambiguous paths, unsupported encodings, trailers and upgrades. Expect is rejected before the body is polled.
+4. Buffer the complete request within the body limit. Strip hop-by-hop and connection-nominated headers, reject nominations of framing/security fields, strip all client forwarding metadata, set Host to the fixed upstream and reframe with the exact body length.
+5. The mandatory RequestPolicy interface validates this representation. The gate independently verifies that an allowed operation matches the method and path. In enforcement mode, only an explicit allow can open an upstream connection. Internal failures deny.
+6. Connect only to the configured HTTP service authority. No retries, redirects, client-selected destination or alternate upstream.
+7. Stream the unvalidated response with absolute and idle deadlines. Close interrupted responses; strip hop-by-hop response headers and omit trailers.
+8. Emit metadata-only JSONL events independently of forwarding.
+
+The extra header preflight is justified by the upstream library's [HTTP/1 parser behavior](https://github.com/hyperium/hyper/blob/v1.12.0/src/proto/h1/role.rs): it can collapse duplicate equal lengths and remove Content-Length when transfer encoding is present. We do not implement a separate HTTP grammar; use the same maintained parser and a narrow raw framing check. Real loopback tests are required to establish agreement.
+
+## Initial fixed limits
+
+| Resource | Default |
+|---|---:|
+| Concurrent inbound connections (and at most one upstream each) | 32 |
+| Header bytes / count | 16 KiB / 64 |
+| Path / full request target | 2,048 / 4,096 bytes |
+| Buffered request body | 1 MiB |
+| Header / body read timeout | 5 s / 5 s |
+| Request and upstream response deadline | 15 s |
+| Upstream connect timeout | 3 s |
+| Response body idle timeout | 5 s |
+| Shutdown drain deadline | 5 s |
+| Event queue | 1,024 records |
+
+One request per client connection and one upstream connection per forwarded request are intentional first-slice constraints. No pool or automatic retry; measure the effect before introducing connection reuse. The maximum number of upstream connections is bounded by the inbound admission limit. M5 must establish representative footprint and latency budgets; these are provisional limits, not measured performance claims. The policy compiler must also bound synchronous validation work.
+
+## Enforcement and observe mode
+
+Enforce is the default mode. Observe mode is a deliberate non-enforcing choice only for a body schema violation on an otherwise completely valid operation. Malformed JSON, invalid parameters, media types, unknown routes, undeclared methods, invalid framing, limits and internal failures still block. M2 must strictly parse JSON (including duplicate-key rejection) before returning a body-schema violation; the gate does not supply that parser itself.
+
+Only the policy-defined operation template is logged; unknown or inconsistent operations use unmatched. Credentials remain the backend's responsibility. The initial adapter strips all Forwarded, X-Forwarded-* and X-Real-IP headers, including those from a reverse proxy, until a trusted forwarding contract is implemented and tested. The upstream Host is rewritten to the configured authority. Use a private backend network and never configure a bypass.
+
+## Rejection behavior
+
+| Reason codes | HTTP behavior |
+|---|---|
+| unknown_route, method_not_allowed | 404 (uniform to avoid route enumeration) |
+| invalid_request, invalid_framing, invalid_host, unsupported_method, invalid_parameter, invalid_json, body_schema_violation, validation_limit | 400 |
+| request_timeout | 408 |
+| request_too_large | 413 |
+| uri_too_long | 414 |
+| invalid_media_type, unsupported_encoding | 415 |
+| unsupported_expectation | 417 |
+| headers_too_large | 431 |
+| policy_failure | 500 |
+| upstream_unavailable | 502 |
+| upstream_timeout | 504 |
+| connection_limit, transport_failure | Connection may close before a response |
+| response_interrupted | Truncate/close an already started response |
+
+Reject bodies are generic or empty for pre-admission errors. A connection is closed after every request, including denial with unread data. No implicit HEAD or CORS preflight allow; these methods require a matching operation.
+
+## Event schema v1
+
+One JSON object per line, serialized by serde_json. Every record carries schema_version, UTC timestamp, mode and the policy digest. Request records carry a process-local generated request_id, method (null for unsupported methods), operation template or unmatched, decision (allow/block/would_block), reason, HTTP status, duration_ms (to response headers), and optional upstream_failure. Transport events report stable codes and the request ID where available; response interruption is reported separately after headers.
+
+Startup includes the application version and an explicit observe-mode warning. Ready, shutdown and dropped_events records share the same mode/digest context. No raw paths, query values, headers, payloads, client addresses, credentials or validation excerpts are persisted. Log output is intended for stdout; [Logwizz](https://github.com/mycaravam-crypto/logwizz) can consume collected JSONL without a runtime dependency.
+
+The writer uses a bounded nonblocking queue. Full or failed queues drop and count records rather than stall traffic. When output is writable, emit changed drop counts periodically and a final count on shutdown. A permanently blocked writer is not allowed to delay process exit beyond the caller's bounded finish deadline. Writer failure is visible through EventStats/finish; the eventual CLI must report a failed or incomplete flush separately.
+
+## Verification and integration gate
+
+Unit tests exercise mode decisions, inconsistent policy results, header checks, raw framing, event format and writer backpressure/failure. Loopback integration fixtures exercise valid forwarding, full chunked-body validation/reframing, zero upstream connections for denials, malformed requests, observe boundaries, limits, timeouts, upstream failure and response interruption.
+
+The test-only FixturePolicy is not the OpenAPI compiler. Before enabling serve in the executable:
+- merge M2's strict compiler, configuration and real policy digest;
+- implement RequestPolicy for its immutable compiled policy and test the actual end-to-end OpenAPI contract;
+- verify all locked quality gates, dependency licenses and the real transport fixtures;
+- verify remaining connection saturation, signal and drain acceptance criteria and benchmark the one-request connection decision;
+- retain the M5/M6 production-readiness gates.
+
+No production traffic should be routed to this draft.

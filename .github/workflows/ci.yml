@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The release workflow reuses these quality gates before publishing.
+  workflow_call:
 
 permissions:
   contents: read
@@ -14,7 +16,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -23,26 +25,15 @@ jobs:
         id: toolchain
         run: rustup toolchain install
       - run: cargo fmt --check
-      - name: Validate committed lockfile
-        id: lock
-        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: |
-          if ! cargo metadata --locked --format-version 1 >/dev/null; then
-            echo "Committed lockfile or dependency resolution failed."
-            echo "Diagnostic candidate only; the quality gate still fails."
-            cargo generate-lockfile && cat Cargo.lock
-            git restore -- Cargo.lock
-            exit 1
-          fi
       - name: Clippy
-        if: ${{ !cancelled() && steps.lock.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Tests
-        if: ${{ !cancelled() && steps.lock.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo test --locked
       - name: Release build
         id: release
-        if: ${{ !cancelled() && steps.lock.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo build --release --locked --target x86_64-unknown-linux-gnu
       - name: Record release footprint
         if: ${{ !cancelled() && steps.release.outcome == 'success' }}
