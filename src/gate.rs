@@ -145,6 +145,7 @@ pub enum Reason {
     UnsupportedEncoding,
     UnsupportedExpectation,
     UriTooLong,
+    HeadersTooLarge,
     RequestTooLarge,
     RequestTimeout,
     UpstreamUnavailable,
