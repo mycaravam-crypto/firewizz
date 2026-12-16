@@ -52,6 +52,18 @@ fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
         report(&error);
         ExitCode::from(INVALID_POLICY)
     })?;
+    let cookies = checked.policy().declared_cookie_names();
+    if cookies.is_empty() {
+        eprintln!("warning: no OpenAPI cookie parameters declared; all incoming cookies are stripped in enforce mode");
+    } else {
+        eprintln!(
+            "warning: only declared OpenAPI cookies are forwarded ({}); all other cookies are stripped in enforce mode",
+            cookies.join(", ")
+        );
+    }
+    eprintln!(
+        "warning: enforce mode strips undeclared browser metadata headers: user-agent, accept-language, referer, cache-control, pragma, priority, dnt, sec-gpc, sec-fetch-*, sec-ch-ua*"
+    );
     if checked.policy().declares_security() {
         eprintln!("warning: authentication and authorization remain the backend's responsibility");
     }
