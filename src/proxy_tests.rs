@@ -385,6 +385,32 @@ async fn malformed_framing_is_rejected_by_real_listener() {
 }
 
 #[tokio::test]
+async fn connection_closed_before_any_byte_gets_no_response_or_event() {
+    let backend = Backend::start().await;
+    let proxy = Running::start(backend.address, Mode::Enforce, Limits::default()).await;
+    for _ in 0..3 {
+        drop(TcpStream::connect(proxy.address).await.unwrap());
+    }
+    // A partial head closed early is still a framing violation.
+    let mut socket = TcpStream::connect(proxy.address).await.unwrap();
+    socket.write_all(b"GET").await.unwrap();
+    socket.shutdown().await.unwrap();
+    let mut response = Vec::new();
+    let _ = timeout(Duration::from_secs(5), socket.read_to_end(&mut response))
+        .await
+        .expect("bounded response time");
+    assert_status(&response, 400);
+    let events = proxy.stop().await;
+    let transport: Vec<_> = events
+        .iter()
+        .filter(|event| event["kind"] == "transport")
+        .map(|event| event["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(transport, ["invalid_framing"]);
+    assert_eq!(backend.accepted(), 0);
+}
+
+#[tokio::test]
 async fn observe_mode_forwards_every_policy_violation() {
     let backend = Backend::start().await;
     let proxy = Running::start(backend.address, Mode::Observe, Limits::default()).await;

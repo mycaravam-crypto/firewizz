@@ -100,7 +100,9 @@ fn inspect(bytes: &[u8], header_count: usize) -> Result<bool, Reason> {
     Ok(true)
 }
 
-async fn read_head(socket: &mut TcpStream, limits: Limits) -> Result<Bytes, Reason> {
+/// `None` when the peer closes before sending any byte: a TCP readiness probe
+/// (`firewizz health`) carries no request, so it gets no response or event.
+async fn read_head(socket: &mut TcpStream, limits: Limits) -> Result<Option<Bytes>, Reason> {
     let mut prefix = BytesMut::new();
     let mut chunk = [0; 4096];
     loop {
@@ -114,7 +116,11 @@ async fn read_head(socket: &mut TcpStream, limits: Limits) -> Result<Bytes, Reas
             .await
             .map_err(|_| Reason::TransportFailure)?;
         if count == 0 {
-            return Err(Reason::InvalidFraming);
+            return if prefix.is_empty() {
+                Ok(None)
+            } else {
+                Err(Reason::InvalidFraming)
+            };
         }
         let scan_from = prefix.len().saturating_sub(3);
         prefix.extend_from_slice(&chunk[..count]);
@@ -126,7 +132,7 @@ async fn read_head(socket: &mut TcpStream, limits: Limits) -> Result<Bytes, Reas
             || tail.windows(3).any(|part| part == b"\n\r\n")
         {
             return if inspect(&prefix, limits.header_count)? {
-                Ok(prefix.freeze())
+                Ok(Some(prefix.freeze()))
             } else {
                 Err(Reason::InvalidFraming)
             };
@@ -136,12 +142,15 @@ async fn read_head(socket: &mut TcpStream, limits: Limits) -> Result<Bytes, Reas
 
 /// A rejection may close without a response if the peer is already gone.
 /// Constant responses contain no untrusted material or policy information.
-pub(crate) async fn admit(mut socket: TcpStream, limits: Limits) -> Result<PrefixIo, Reason> {
+pub(crate) async fn admit(
+    mut socket: TcpStream,
+    limits: Limits,
+) -> Result<Option<PrefixIo>, Reason> {
     let result = timeout(limits.header_timeout, read_head(&mut socket, limits))
         .await
         .unwrap_or(Err(Reason::RequestTimeout));
     match result {
-        Ok(prefix) => Ok(PrefixIo { prefix, socket }),
+        Ok(prefix) => Ok(prefix.map(|prefix| PrefixIo { prefix, socket })),
         Err(reason) => {
             let response: &[u8] = match reason {
                 Reason::HeadersTooLarge => {

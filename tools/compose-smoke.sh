@@ -75,6 +75,10 @@ if grep -qF -e "\"$client\"" -e "$spoof" <<<"$events"; then
   echo "full or spoofed client address logged" >&2
   exit 1
 fi
+# Healthcheck probes connect and close without a request: no events.
+kinds=$(docker compose logs --no-color --no-log-prefix firewizz | jq -Rr 'fromjson? | .kind')
+grep -qx ready <<<"$kinds"
+if grep -qx transport <<<"$kinds"; then echo "unexpected transport event" >&2; exit 1; fi
 # Neither the API nor Firewizz may publish host ports.
 for service in api firewizz; do
   id=$(docker compose ps -q "$service")

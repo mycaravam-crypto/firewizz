@@ -221,7 +221,8 @@ impl Proxy {
 
     async fn connection(self: Arc<Self>, socket: TcpStream) {
         let socket = match admit(socket, self.limits).await {
-            Ok(socket) => socket,
+            Ok(Some(socket)) => socket,
+            Ok(None) => return,
             Err(reason) => {
                 self.emit(Details::Transport {
                     reason,

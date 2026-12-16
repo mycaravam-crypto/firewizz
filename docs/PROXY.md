@@ -87,7 +87,7 @@ Firewizz does not check where a connection comes from: the setting trusts every 
 | connection_limit, transport_failure | Connection may close before a response |
 | response_interrupted | Truncate/close an already started response |
 
-Reject bodies are generic or empty for pre-admission errors. A connection is closed after every request, including denial with unread data. No implicit HEAD or CORS preflight allow; these methods require a matching operation.
+A connection closed before sending any byte (a TCP readiness probe such as `firewizz health`) gets no response and no event; a partial request head closed early is still invalid_framing. Reject bodies are generic or empty for pre-admission errors. A connection is closed after every request, including denial with unread data. No implicit HEAD or CORS preflight allow; these methods require a matching operation.
 
 ## Event schema v1
 
