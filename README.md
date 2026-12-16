@@ -57,6 +57,7 @@ Help and version go to stdout; usage errors go to stderr. No other commands are 
 - [Security boundaries and threat model](docs/SECURITY.md)
 - [Verification and release criteria](docs/TESTING.md)
 - [Engineering instructions](AGENTS.md)
+- [Versioning and releases](docs/RELEASING.md)
 - [Implementation backlog](https://github.com/mycaravam-crypto/firewizz/issues)
 
 ## License
