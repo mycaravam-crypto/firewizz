@@ -46,30 +46,33 @@ services:
     volumes:
       - ./firewizz/firewizz.toml:/etc/firewizz/firewizz.toml:ro
       - ./firewizz/openapi.yaml:/etc/firewizz/openapi.yaml:ro
-    networks: [edge, protected]
+    networks: [firewall, protected]
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+    # Set mem_limit, cpus and pids_limit from M5 measurements; values are pending.
 
   api:
     networks: [protected]
     # Remove published API ports and edge network membership.
 
   reverse-proxy:
-    networks: [edge]
-    # Retain existing public TLS ports.
+    networks: [edge, firewall]
+    # Retain existing public TLS ports and its existing network.
 
 networks:
   edge: {}
+  firewall:
+    internal: true
   protected:
     internal: true
 ```
 
 The planned non-root image supplies its entrypoint and default config path. M6 must verify that no command override is required. Compose service names provide DNS; localhost is not the backend.
 
-Keep necessary database networks private. An internal network can affect backend outbound dependencies; assess these explicitly. Do not attach the public proxy to protected, publish the API port or configure a direct-backend fallback. Docker networks are not per-container authorization: limit protected network membership to trusted services. Host administrators remain trusted.
+Firewizz joins only internal networks: it is reachable from the proxy and reaches the API, but has no outbound internet access, so a compromised or misconfigured instance cannot call out. `edge` stands for the proxy's existing public network. Keep necessary database networks private. An internal network can affect backend outbound dependencies; assess these explicitly. Do not attach the public proxy to protected or Firewizz to edge, publish the API port or configure a direct-backend fallback. Docker networks are not per-container authorization: limit protected network membership to trusted services. Host administrators remain trusted.
 
 ### 3. Change the existing API route
 
