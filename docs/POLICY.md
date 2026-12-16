@@ -18,18 +18,19 @@ A successful check reports the operation count and 64-character SHA-256 digest. 
 
 ## Configuration
 
-Three required keys; all others are rejected except the explicit optional mode.
+Three required keys; all others are rejected except the explicit optional mode and trusted_proxies.
 
 ```toml
 listen = "0.0.0.0:8080"
 upstream = "http://api:8080"
 policy = "openapi.yaml"
 # mode = "enforce"  # default; "observe" is an explicit M4 deployment choice
+# trusted_proxies = ["10.89.42.0/24"]  # default: none; see PROXY.md
 ```
 
-The listener is a numeric IP socket address with nonzero port. The upstream is a fixed HTTP service name or IPv4 address with an explicit nonzero port, no credentials, query or base path. TLS terminates outside Firewizz. Relative policy paths resolve relative to the config file, not the current working directory. Absolute paths are permitted for container mounts. Only trusted, local regular files are accepted. M3 transport limits use fixed initial defaults; no unused limit settings are introduced in M2.
+The listener is a numeric IP socket address with nonzero port. The upstream is a fixed HTTP service name or IPv4 address with an explicit nonzero port, no credentials, query or base path. TLS terminates outside Firewizz. Relative policy paths resolve relative to the config file, not the current working directory. Absolute paths are permitted for container mounts. `trusted_proxies` lists at most 16 IP addresses or CIDR networks with no host bits set (`10.89.42.0/24`, not `10.89.42.1/24`). Only trusted, local regular files are accepted. M3 transport limits use fixed initial defaults; no unused limit settings are introduced in M2.
 
-Digest version 1: SHA-256 of the fixed domain separator "firewizz-policy-v1" followed by a NUL and, in order, the canonical listen address, canonical upstream authority URL (lowercase host), configured policy path, mode name, and original policy bytes. Each field is prefixed by its unsigned 64-bit big-endian byte length. Comments/order in TOML do not affect the digest; changes to raw policy bytes do. This is an identity/checksum, not a signature.
+Digest version 2: SHA-256 of the fixed domain separator "firewizz-policy-v2" followed by a NUL and, in order, the canonical listen address, canonical upstream authority URL (lowercase host), configured policy path, mode name, canonical trusted proxy list (comma-separated `address/prefix`, empty when none), and original policy bytes. Version 1 had no trusted proxy field, so every digest changed with version 2. Each field is prefixed by its unsigned 64-bit big-endian byte length. Comments/order in TOML do not affect the digest; changes to raw policy bytes do. This is an identity/checksum, not a signature.
 
 ## Supported document and operation profile
 
@@ -46,7 +47,7 @@ Digest version 1: SHA-256 of the fixed domain separator "firewizz-policy-v1" fol
 | Query | One canonical nonempty name=value per declared key; no duplicate, unknown, empty, percent-encoded or plus-encoded keys/values |
 | Parameter values | Nonempty ASCII RFC 3986 unreserved tokens only; integer text must be canonical decimal, boolean text true/false |
 | Application headers | Declared scalar headers only, case-insensitive names, exactly one value; same unreserved token profile |
-| Infrastructure headers | Host, Content-Length, Content-Type, Authorization, Cookie, Accept, Accept-Encoding, User-Agent exempt from application declaration; no duplicates. M3 owns framing and strips untrusted forwarding/hop-by-hop metadata before validation. Backend owns credentials |
+| Infrastructure headers | Host, Content-Length, Content-Type, Authorization, Cookie, Accept, Accept-Encoding, User-Agent exempt from application declaration; no duplicates. M3 owns framing and strips hop-by-hop and forwarding metadata before validation; only a trusted proxy's validated X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host remain, and they are also exempt (they cannot be declared). Backend owns credentials |
 | Body | JSON on POST/PUT/PATCH only if declared; absent body allowed only when optional; unexpected body denied |
 | Media type | application/json only, case-insensitive, optional single charset=utf-8; no +json or other parameters |
 | Components | schemas and securitySchemes only; request schemas may use same-document #/components/schemas/Name references; no siblings, remote/file refs, other ref categories or cycles in expanded request schemas |

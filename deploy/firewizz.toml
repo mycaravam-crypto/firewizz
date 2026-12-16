@@ -1,3 +1,5 @@
 listen = "0.0.0.0:8080"
 upstream = "http://api:8080"
 policy = "/etc/firewizz/openapi.yaml"
+# Only Caddy and Firewizz share this network (see compose.yaml).
+trusted_proxies = ["10.89.42.0/24"]

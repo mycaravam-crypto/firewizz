@@ -30,7 +30,7 @@ The compiler uses strict, bounded JSON/YAML input, exact request schema keyword 
 - In blocking mode denied requests never reach the backend.
 - An invalid or unsupported policy cannot become active, at startup or on reload. A rejected reload keeps the previous policy; there is never a moment without an active policy. Each request is validated against one policy snapshot.
 - Observe mode is explicit, visibly non-enforcing and does not relax hard transport/resource limits.
-- Raw request/response data, credentials and client-provided path/query values are never written to events. Use policy route templates; unknown routes get a fixed marker. Client addresses are personal data and are not logged unless explicitly configured.
+- Raw request/response data, credentials and client-provided path/query values are never written to events. Use policy route templates; unknown routes get a fixed marker. Client addresses are personal data and are not logged. Forwarding headers are passed to the backend only from peers in `trusted_proxies`, after validation; anything else is stripped, so clients cannot spoof the address the backend sees.
 - No network retrieval of schema references. No CONNECT or protocol upgrades in the initial scope.
 - Do not expose the backend directly, even when a firewall instance is unavailable.
 

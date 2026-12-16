@@ -1,6 +1,7 @@
 //! Loopback integration tests: no external network or production allow-all policy.
 
 use super::*;
+use crate::forwarding::TrustedProxies;
 use crate::gate::{Operation, PolicyDigest, PolicyRejection, Verdict};
 use http::{HeaderMap, Method};
 use serde_json::{Value, json};
@@ -180,9 +181,23 @@ impl Running {
         mode: Mode,
         limits: Limits,
     ) -> Self {
+        Self::start_trusting(policy, upstream, mode, limits, &[]).await
+    }
+
+    async fn start_trusting(
+        policy: Arc<dyn RequestPolicy>,
+        upstream: SocketAddr,
+        mode: Mode,
+        limits: Limits,
+        trusted: &[&str],
+    ) -> Self {
         let capture = Capture::default();
         let upstream = Upstream::parse(&format!("http://{upstream}")).unwrap();
-        let (mut proxy, worker) = Proxy::new(upstream, policy, mode, capture.clone()).unwrap();
+        let trusted =
+            TrustedProxies::parse(&trusted.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>())
+                .unwrap();
+        let (mut proxy, worker) =
+            Proxy::new(upstream, policy, mode, trusted, capture.clone()).unwrap();
         proxy.limits = limits;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -978,4 +993,102 @@ async fn shutdown_during_a_reload_compile_is_not_delayed_by_it() {
     drop(release);
     assert!(events.iter().all(|e| e["kind"] != "policy_reloaded"));
     assert_eq!(events.last().unwrap()["kind"], "dropped_events");
+}
+
+/// Forwarding metadata a client could try to inject, plus the contract headers.
+const RELAYED_ITEM: &[u8] = b"GET /api/items/7 HTTP/1.1\r\nHost: public.test\r\nX-Tenant: alpha\r\nX-Forwarded-For: 203.0.113.9\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: public.test\r\nX-Forwarded-Port: 443\r\nForwarded: for=198.51.100.1\r\nX-Real-IP: 198.51.100.1\r\nVia: 1.1 Caddy\r\n\r\n";
+
+fn forwarding_seen(backend: &Backend) -> Vec<(String, String)> {
+    let requests = backend.requests.lock().unwrap();
+    let mut seen: Vec<_> = requests[0]
+        .headers
+        .iter()
+        .filter(|(name, _)| {
+            matches!(name.as_str(), "forwarded" | "via" | "x-real-ip")
+                || name.as_str().starts_with("x-forwarded-")
+        })
+        .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+        .collect();
+    seen.sort();
+    seen
+}
+
+#[tokio::test]
+async fn trusted_proxy_forwarding_headers_reach_the_backend_validated() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_trusting(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+        &["127.0.0.1"],
+    )
+    .await;
+    // The policy accepts the contract headers without declaring them.
+    assert_status(&exchange(proxy.address, RELAYED_ITEM).await, 200);
+    assert_eq!(
+        forwarding_seen(&backend),
+        [
+            ("x-forwarded-for", "203.0.113.9"),
+            ("x-forwarded-host", "public.test"),
+            ("x-forwarded-proto", "https"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    );
+    let events = proxy.stop().await;
+    let text = serde_json::to_string(&events).unwrap();
+    assert!(
+        !text.contains("203.0.113.9"),
+        "client address is not logged"
+    );
+}
+
+#[tokio::test]
+async fn untrusted_peer_forwarding_headers_are_removed() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_trusting(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+        &["10.0.0.0/8"],
+    )
+    .await;
+    assert_status(&exchange(proxy.address, RELAYED_ITEM).await, 200);
+    assert!(forwarding_seen(&backend).is_empty());
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn malformed_trusted_forwarding_is_denied_before_upstream_use() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_trusting(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+        &["127.0.0.0/8"],
+    )
+    .await;
+    for header in [
+        "X-Forwarded-For: 203.0.113.9:51234",
+        "X-Forwarded-For: 203.0.113.9\r\nX-Forwarded-For: 198.51.100.1",
+        "X-Forwarded-Proto: wss",
+        "X-Forwarded-Host: user@public.test",
+    ] {
+        let request = format!(
+            "GET /api/items/7 HTTP/1.1\r\nHost: public.test\r\nX-Tenant: alpha\r\n{header}\r\n\r\n"
+        );
+        assert_status(&exchange(proxy.address, request.as_bytes()).await, 400);
+    }
+    assert_eq!(backend.accepted(), 0);
+    let events = proxy.stop().await;
+    let reasons: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "request")
+        .map(|e| e["reason"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(reasons, ["invalid_forwarding"; 4]);
+    let text = serde_json::to_string(&events).unwrap();
+    assert!(!text.contains("203.0.113.9") && !text.contains("public.test"));
 }

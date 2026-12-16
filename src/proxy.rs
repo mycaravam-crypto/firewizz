@@ -1,6 +1,7 @@
 //! Fixed-upstream HTTP/1.1 enforcement. The application cannot serve without a policy.
 
 use crate::event::{Details, EventSink, EventStats, EventWorker, RequestRecord, operation_name};
+use crate::forwarding::TrustedProxies;
 use crate::gate::{
     Action, ApiMethod, Assessment, Mode, PolicyDigest, Reason, RequestPolicy, assess,
 };
@@ -46,6 +47,8 @@ pub struct Proxy {
     /// when it starts and uses it for its whole lifetime.
     policy: RwLock<Arc<dyn RequestPolicy>>,
     mode: Mode,
+    /// Peers whose validated forwarding headers are passed to the upstream.
+    trusted_proxies: TrustedProxies,
     limits: Limits,
     events: EventSink,
     request_ids: AtomicU64,
@@ -58,6 +61,7 @@ impl Proxy {
         upstream: Upstream,
         policy: Arc<dyn RequestPolicy>,
         mode: Mode,
+        trusted_proxies: TrustedProxies,
         writer: W,
     ) -> io::Result<(Self, EventWorker)> {
         let (events, worker) = EventSink::start(writer, mode, policy.digest(), EVENT_CAPACITY)?;
@@ -66,6 +70,7 @@ impl Proxy {
                 upstream,
                 policy: RwLock::new(policy),
                 mode,
+                trusted_proxies,
                 limits: Limits::default(),
                 events,
                 request_ids: AtomicU64::new(1),
@@ -210,6 +215,10 @@ impl Proxy {
     }
 
     async fn connection(self: Arc<Self>, socket: TcpStream) {
+        // An unknown peer address is never trusted.
+        let trusted_peer = socket
+            .peer_addr()
+            .is_ok_and(|peer| self.trusted_proxies.contains(peer.ip()));
         let socket = match admit(socket, self.limits).await {
             Ok(socket) => socket,
             Err(reason) => {
@@ -223,7 +232,7 @@ impl Proxy {
         let handler = Arc::clone(&self);
         let service = service_fn(move |request| {
             let handler = Arc::clone(&handler);
-            async move { Ok::<_, Infallible>(handler.handle(request).await) }
+            async move { Ok::<_, Infallible>(handler.handle(request, trusted_peer).await) }
         });
         // One request per connection initially: no idle keep-alive or pool
         // bookkeeping. M5 must justify introducing pooling before release.
@@ -244,7 +253,11 @@ impl Proxy {
         }
     }
 
-    async fn handle(&self, request: Request<Incoming>) -> Response<ResponseBody> {
+    async fn handle(
+        &self,
+        request: Request<Incoming>,
+        trusted_peer: bool,
+    ) -> Response<ResponseBody> {
         let started = Instant::now();
         // Snapshot before the request becomes observable through its ID, so
         // a reload that starts after the ID is assigned cannot affect it.
@@ -258,9 +271,12 @@ impl Proxy {
         };
         let deadline = started + self.limits.request_timeout;
         let body_deadline = deadline.min(started + self.limits.body_timeout);
-        let prepared = timeout_at(body_deadline, prepare(request, &self.upstream, self.limits))
-            .await
-            .unwrap_or(Err(Reason::RequestTimeout));
+        let prepared = timeout_at(
+            body_deadline,
+            prepare(request, &self.upstream, self.limits, trusted_peer),
+        )
+        .await
+        .unwrap_or(Err(Reason::RequestTimeout));
         let request = match prepared {
             Ok(request) => request,
             Err(reason) => {

@@ -31,7 +31,7 @@ New here? Follow the [quick start](docs/QUICKSTART.md) to run Firewizz locally i
 cargo run --locked -- check --config examples/firewizz.toml
 ```
 
-Provide the API's OpenAPI 3.0.x document and the three-key TOML configuration. See the [strict supported policy profile](docs/POLICY.md) before adapting an existing contract. The check is offline and reports the compiled operation count and policy digest. No listener is started.
+Provide the API's OpenAPI 3.0.x document and the TOML configuration (three required keys). See the [strict supported policy profile](docs/POLICY.md) before adapting an existing contract. The check is offline and reports the compiled operation count and policy digest. No listener is started.
 
 ## Serve
 
@@ -39,7 +39,7 @@ Provide the API's OpenAPI 3.0.x document and the three-key TOML configuration. S
 cargo run --locked -- serve --config examples/firewizz.toml
 ```
 
-`serve` loads and compiles the same configuration and policy as `check`, and only then binds the configured listener. It forwards a request to the fixed upstream only after the complete request passes the policy, and writes one JSONL event per line to stdout (see [PROXY.md](docs/PROXY.md)). SIGTERM or Ctrl-C stops accepting connections and drains in-flight requests within a bounded deadline. SIGHUP reloads the policy without closing the listener: the configuration and policy are checked exactly as at startup, and only a valid policy replaces the active one. A rejected reload keeps the active policy and logs `policy_reload_rejected`. Changes to `listen`, `upstream` or `mode` still require a restart. Run it behind a TLS terminator and keep the backend unreachable except through Firewizz.
+`serve` loads and compiles the same configuration and policy as `check`, and only then binds the configured listener. It forwards a request to the fixed upstream only after the complete request passes the policy, and writes one JSONL event per line to stdout (see [PROXY.md](docs/PROXY.md)). SIGTERM or Ctrl-C stops accepting connections and drains in-flight requests within a bounded deadline. SIGHUP reloads the policy without closing the listener: the configuration and policy are checked exactly as at startup, and only a valid policy replaces the active one. A rejected reload keeps the active policy and logs `policy_reload_rejected`. Changes to `listen`, `upstream`, `mode` or `trusted_proxies` still require a restart. Run it behind a TLS terminator and keep the backend unreachable except through Firewizz.
 
 ## Development baseline
 

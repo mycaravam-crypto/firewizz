@@ -1,4 +1,5 @@
 //! Read-only local configuration and reproducible policy identity.
+use crate::forwarding::TrustedProxies;
 use crate::input::MAX_DOCUMENT;
 use crate::policy::{Policy, PolicyError};
 use http::Uri;
@@ -31,6 +32,8 @@ struct FileConfig {
     policy: String,
     #[serde(default)]
     mode: Mode,
+    #[serde(default)]
+    trusted_proxies: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -39,6 +42,7 @@ pub struct Config {
     upstream: String,
     policy: String,
     mode: Mode,
+    trusted_proxies: TrustedProxies,
 }
 
 #[derive(Debug)]
@@ -71,7 +75,7 @@ impl Config {
             .map_err(|_| CheckError::InvalidConfig("expected UTF-8 TOML"))?;
         let source: FileConfig = toml::from_str(text).map_err(|_| {
             CheckError::InvalidConfig(
-                "expected listen, upstream, policy and optional mode; unknown fields forbidden",
+                "expected listen, upstream, policy, optional mode and trusted_proxies; unknown fields forbidden",
             )
         })?;
         let listen: SocketAddr = source
@@ -87,11 +91,14 @@ impl Config {
                 "policy must be a nonempty local file path",
             ));
         }
+        let trusted_proxies =
+            TrustedProxies::parse(&source.trusted_proxies).map_err(CheckError::InvalidConfig)?;
         Ok(Self {
             listen,
             upstream,
             policy: source.policy,
             mode: source.mode,
+            trusted_proxies,
         })
     }
 
@@ -107,25 +114,36 @@ impl Config {
         self.mode
     }
 
+    /// Peers whose validated forwarding headers reach the backend.
+    pub fn trusted_proxies(&self) -> &TrustedProxies {
+        &self.trusted_proxies
+    }
+
     pub fn policy_path(&self) -> &Path {
         Path::new(&self.policy)
     }
 
-    /// Listener, upstream and mode take effect only at startup; a reload may
-    /// change only the policy.
+    /// Listener, upstream, mode and trusted proxies take effect only at
+    /// startup; a reload may change only the policy.
     pub fn same_startup_settings(&self, other: &Self) -> bool {
-        self.listen == other.listen && self.upstream == other.upstream && self.mode == other.mode
+        self.listen == other.listen
+            && self.upstream == other.upstream
+            && self.mode == other.mode
+            && self.trusted_proxies == other.trusted_proxies
     }
 
     fn digest(&self, spec: &[u8]) -> [u8; 32] {
         let listen = self.listen.to_string();
+        let trusted = self.trusted_proxies.canonical();
         let mut hash = Sha256::new();
-        hash.update(b"firewizz-policy-v1\0");
+        // v2 added trusted_proxies.
+        hash.update(b"firewizz-policy-v2\0");
         for field in [
             listen.as_bytes(),
             self.upstream.as_bytes(),
             self.policy.as_bytes(),
             mode_name(self.mode).as_bytes(),
+            trusted.as_bytes(),
             spec,
         ] {
             // Length framing makes distinct config/spec concatenations unambiguous.
@@ -264,6 +282,8 @@ policy = "openapi.yaml"
             format!("{VALID}\nunknown = true"),
             format!("{VALID}\nmode = 'other'"),
             format!("{VALID}\npolicy = 'another.yaml'"),
+            format!("{VALID}\ntrusted_proxies = ['172.30.80.1/24']"),
+            format!("{VALID}\ntrusted_proxies = 'caddy'"),
         ] {
             assert!(Config::parse(config.as_bytes()).is_err());
         }
@@ -279,6 +299,20 @@ policy = "openapi.yaml"
         assert_ne!(config.digest(b"a"), config.digest(b"b"));
         assert_ne!(config.digest(b"a"), observe.digest(b"a"));
         assert_eq!(observe.mode(), Mode::Observe);
+        let trusting =
+            Config::parse(format!("{VALID}\ntrusted_proxies = ['172.30.80.0/24']").as_bytes())
+                .unwrap();
+        assert_ne!(config.digest(b"a"), trusting.digest(b"a"));
+        assert!(
+            !config
+                .trusted_proxies()
+                .contains("172.30.80.2".parse().unwrap())
+        );
+        assert!(
+            trusting
+                .trusted_proxies()
+                .contains("172.30.80.2".parse().unwrap())
+        );
     }
 
     #[test]
@@ -290,6 +324,7 @@ policy = "openapi.yaml"
             VALID.replace("0.0.0.0:8080", "0.0.0.0:8081"),
             VALID.replace("http://API:8080", "http://other:8080"),
             format!("{VALID}\nmode = 'observe'"),
+            format!("{VALID}\ntrusted_proxies = ['10.0.0.2']"),
         ] {
             let changed = Config::parse(changed.as_bytes()).unwrap();
             assert!(!config.same_startup_settings(&changed));

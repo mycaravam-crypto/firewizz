@@ -36,5 +36,9 @@ networks:
   edge: {}
   firewall:
     internal: true
+    # Fixed so firewizz.toml can trust exactly this network (Caddy's side).
+    ipam:
+      config:
+        - subnet: 10.89.42.0/24
   protected:
     internal: true

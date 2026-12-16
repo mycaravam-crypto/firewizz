@@ -7,7 +7,7 @@ Status: development. `firewizz serve` runs this transport with the compiled M2 p
 1. Admit one HTTP/1.1 request per connection. Bound the raw header size and read deadline.
 2. Use the same pinned httparse parser as Hyper to inspect raw framing before Hyper can normalize duplicate Content-Length or combined Transfer-Encoding/Content-Length. Require CRLF and reject obsolete folding. Replay all original bytes unchanged into Hyper. Keep-alive is disabled so a second request cannot bypass pre-admission.
 3. Accept origin-form targets only; reject unsupported methods, ambiguous paths, unsupported encodings, trailers and upgrades. Expect is rejected before the body is polled.
-4. Buffer the complete request within the body limit. Strip hop-by-hop and connection-nominated headers, reject nominations of framing/security fields, strip all client forwarding metadata, set Host to the fixed upstream and reframe with the exact body length.
+4. Buffer the complete request within the body limit. Strip hop-by-hop and connection-nominated headers, reject nominations of framing/security fields, apply the [trusted forwarding contract](#trusted-forwarding-contract), set Host to the fixed upstream and reframe with the exact body length.
 5. The mandatory RequestPolicy interface validates this representation. The gate independently verifies that an allowed operation matches the method and path. In enforcement mode, only an explicit allow can open an upstream connection. Internal failures deny.
 6. Connect only to the configured HTTP service authority. No retries, redirects, client-selected destination or alternate upstream.
 7. Stream the unvalidated response with absolute and idle deadlines. Close interrupted responses; strip hop-by-hop response headers and omit trailers.
@@ -36,14 +36,27 @@ One request per client connection and one upstream connection per forwarded requ
 
 Enforce is the default mode. Observe mode is a deliberate non-enforcing choice only for a body schema violation on an otherwise completely valid operation. Malformed JSON, invalid parameters, media types, unknown routes, undeclared methods, invalid framing, limits and internal failures still block. M2 must strictly parse JSON (including duplicate-key rejection) before returning a body-schema violation; the gate does not supply that parser itself.
 
-Only the policy-defined operation template is logged; unknown or inconsistent operations use unmatched. Credentials remain the backend's responsibility. The initial adapter strips all Forwarded, Via, X-Forwarded-* and X-Real-IP headers, including those from a reverse proxy, until a trusted forwarding contract is implemented and tested. The upstream Host is rewritten to the configured authority. Use a private backend network and never configure a bypass.
+Only the policy-defined operation template is logged; unknown or inconsistent operations use unmatched. Credentials remain the backend's responsibility. The upstream Host is rewritten to the configured authority. Use a private backend network and never configure a bypass.
+
+## Trusted forwarding contract
+
+The backend sees the client address only through forwarding headers set by the trusted TLS terminator. `trusted_proxies` in the configuration lists the terminator's peer addresses or networks; the TCP peer address of each connection decides (IPv4-mapped IPv6 peers match IPv4 entries). Empty, the default, trusts no peer.
+
+| Header | From a trusted peer | From any other peer |
+|---|---|---|
+| X-Forwarded-For | At most one line of 1–16 comma-separated IP addresses (no ports or brackets); forwarded in canonical form (`a, b`) | Removed |
+| X-Forwarded-Proto | At most one, exactly `http` or `https`; forwarded | Removed |
+| X-Forwarded-Host | At most one valid authority without userinfo; forwarded | Removed |
+| Forwarded, X-Real-IP, Via, any other X-Forwarded-* | Removed | Removed |
+
+A trusted peer's contract header that breaks these rules is denied with invalid_forwarding (400) before any upstream use: it indicates a misconfigured or compromised proxy, so fail closed. Firewizz forwards the terminator's values unchanged in meaning and does not append its own peer. The terminator must therefore overwrite, not append to, values a client sends; Caddy's default `reverse_proxy` does. Trust a network only if every host on it is a trusted proxy. The policy cannot declare these headers and treats the forwarded ones as infrastructure. Client addresses are never logged. Changing `trusted_proxies` needs a restart.
 
 ## Rejection behavior
 
 | Reason codes | HTTP behavior |
 |---|---|
 | unknown_route, method_not_allowed | 404 (uniform to avoid route enumeration) |
-| invalid_request, invalid_framing, invalid_host, unsupported_method, invalid_parameter, invalid_json, body_schema_violation, validation_limit | 400 |
+| invalid_request, invalid_framing, invalid_host, invalid_forwarding, unsupported_method, invalid_parameter, invalid_json, body_schema_violation, validation_limit | 400 |
 | request_timeout | 408 |
 | request_too_large | 413 |
 | uri_too_long | 414 |
@@ -64,7 +77,7 @@ One JSON object per line, serialized by serde_json. Every record carries schema_
 
 Startup includes the application version and an explicit observe-mode warning. Ready, shutdown and dropped_events records share the same mode/digest context. No raw paths, query values, headers, payloads, client addresses, credentials or validation excerpts are persisted. Log output is intended for stdout; [Logwizz](https://github.com/mycaravam-crypto/logwizz) can consume collected JSONL without a runtime dependency.
 
-The policy_digest of a request record, and of a response_interrupted transport record, is the digest of the policy snapshot that decided that request, even if a reload happened while it was in flight. Other records carry the policy active when they were emitted. SIGHUP reloads add two kinds of record. policy_reloaded carries the new digest, previous_digest and the new policy's operation count. policy_reload_rejected carries the still-active digest and one stable reason: config_unreadable, policy_unreadable, invalid_config, invalid_policy, restart_required (listen, upstream or mode changed) or reload_failure. Rejection details go to stderr only, the same text `check` prints.
+The policy_digest of a request record, and of a response_interrupted transport record, is the digest of the policy snapshot that decided that request, even if a reload happened while it was in flight. Other records carry the policy active when they were emitted. SIGHUP reloads add two kinds of record. policy_reloaded carries the new digest, previous_digest and the new policy's operation count. policy_reload_rejected carries the still-active digest and one stable reason: config_unreadable, policy_unreadable, invalid_config, invalid_policy, restart_required (listen, upstream, mode or trusted_proxies changed) or reload_failure. Rejection details go to stderr only, the same text `check` prints.
 
 The writer uses a bounded nonblocking queue. Full or failed queues drop and count records rather than stall traffic. When output is writable, emit changed drop counts periodically and a final count on shutdown. A permanently blocked writer is not allowed to delay process exit beyond the caller's bounded finish deadline. Writer failure is visible through EventStats/finish; the eventual CLI must report a failed or incomplete flush separately.
 
@@ -72,10 +85,9 @@ The writer uses a bounded nonblocking queue. Full or failed queues drop and coun
 
 Unit tests exercise mode decisions, inconsistent policy results, header checks, raw framing, event format and writer backpressure/failure. Loopback integration fixtures exercise valid forwarding, full chunked-body validation/reframing, zero upstream connections for denials, malformed requests, observe boundaries, limits, timeouts, upstream failure and response interruption.
 
-Transport edge cases use a test-only FixturePolicy. The compiled example policy is exercised separately over loopback: conforming requests are forwarded, every denial opens zero upstream connections, and observe mode forwards only body schema violations. Process tests check that `serve` exits with code 3 before binding when the policy is invalid, exits with code 1 when the listener cannot be bound, and stops cleanly on SIGTERM with startup, ready, request, shutdown and dropped_events records. Reload tests ([#18](https://github.com/mycaravam-crypto/firewizz/issues/18)) send a real SIGHUP to `serve` and check that a valid policy applies on the same listener, that a removed operation opens no upstream connection, and that an invalid policy or a mode change is rejected while serving continues. In-process tests check that an in-flight request keeps its starting policy, that triggers during a compile coalesce into one follow-up, and that shutdown is not delayed by an unfinished compile.
+Transport edge cases use a test-only FixturePolicy. The compiled example policy is exercised separately over loopback: conforming requests are forwarded, every denial opens zero upstream connections, and observe mode forwards only body schema violations. Process tests check that `serve` exits with code 3 before binding when the policy is invalid, exits with code 1 when the listener cannot be bound, and stops cleanly on SIGTERM with startup, ready, request, shutdown and dropped_events records. Reload tests ([#18](https://github.com/mycaravam-crypto/firewizz/issues/18)) send a real SIGHUP to `serve` and check that a valid policy applies on the same listener, that a removed operation opens no upstream connection, and that an invalid policy or a mode change is rejected while serving continues. In-process tests check that an in-flight request keeps its starting policy, that triggers during a compile coalesce into one follow-up, and that shutdown is not delayed by an unfinished compile. Forwarding tests check, over loopback with the compiled policy, that a trusted peer's validated contract headers reach the backend in canonical form while other forwarding metadata is removed, that an untrusted peer's are all removed, and that malformed trusted metadata is denied without upstream use and without logging the values. The Compose smoke test checks the contract with a real Caddy: Caddy's own client address reaches the API and a client's injected values do not.
 
 Remaining before release ([#3](https://github.com/mycaravam-crypto/firewizz/issues/3), [#4](https://github.com/mycaravam-crypto/firewizz/issues/4)):
-- a trusted forwarding contract (currently all forwarding metadata is stripped);
 - a benchmark of the one-request-per-connection decision;
 - the M5/M6 production-readiness gates.
 

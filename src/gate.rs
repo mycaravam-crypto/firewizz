@@ -143,6 +143,8 @@ pub enum Reason {
     InvalidRequest,
     InvalidFraming,
     InvalidHost,
+    /// Forwarding metadata from a trusted proxy that breaks the contract.
+    InvalidForwarding,
     UnsupportedMethod,
     UnsupportedEncoding,
     UnsupportedExpectation,

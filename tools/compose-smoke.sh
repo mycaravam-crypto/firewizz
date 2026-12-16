@@ -37,6 +37,27 @@ before=$(docker compose logs --no-color api | grep -c 'received POST')
 [[ "$(code "$url/unknown")" == 404 ]]
 after=$(docker compose logs --no-color api | grep -c 'received POST')
 [[ "$before" == "$after" ]]
+
+# Trusted forwarding contract (docs/PROXY.md): Caddy's own values reach the API,
+# values a client tries to inject do not, and proxy-chain metadata is removed.
+spoof=203.0.113.9
+[[ "$(code -H "X-Forwarded-For: $spoof" -H "X-Real-IP: $spoof" \
+  -H "Forwarded: for=$spoof" "$url/health")" == 200 ]]
+seen=$(docker compose logs --no-color --no-log-prefix api | grep '^received GET ' | tail -n 1)
+seen=${seen#received GET }
+client=$(jq -r '."X-Forwarded-For"' <<<"$seen")
+[[ "$client" =~ ^[0-9]+(\.[0-9]+){3}$ ]]
+[[ "$client" != "$spoof" ]]
+[[ "$(jq -r '."X-Forwarded-Proto"' <<<"$seen")" == http ]]
+[[ "$(jq -r '."X-Forwarded-Host"' <<<"$seen")" == 127.0.0.1:18080 ]]
+for header in X-Forwarded-Port X-Real-IP Forwarded Via; do
+  [[ "$(jq -r --arg h "$header" '.[$h]' <<<"$seen")" == null ]]
+done
+events=$(docker compose logs --no-color firewizz)
+if grep -qF -e "$client" -e "$spoof" <<<"$events"; then
+  echo "client address logged" >&2
+  exit 1
+fi
 # Neither the API nor Firewizz may publish host ports.
 for service in api firewizz; do
   id=$(docker compose ps -q "$service")
