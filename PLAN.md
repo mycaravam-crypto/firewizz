@@ -14,7 +14,7 @@ Build a lightweight inbound API security gate, not a general-purpose gateway. Th
 | M4 | Metadata events and explicit observe mode | [#4](https://github.com/mycaravam-crypto/firewizz/issues/4) |
 | M5 | Security and resource verification | [#5](https://github.com/mycaravam-crypto/firewizz/issues/5) |
 | M6 | Minimal Linux deployment | [#6](https://github.com/mycaravam-crypto/firewizz/issues/6) |
-| M7 | Validated policy reload on SIGHUP (planned) | Issue to be filed |
+| M7 | Validated policy reload on SIGHUP (planned) | [#18](https://github.com/mycaravam-crypto/firewizz/issues/18) |
 
 Complete increments in dependency order. A milestone is done only when its acceptance criteria are demonstrated. Prefer a small working slice over broad partial support.
 

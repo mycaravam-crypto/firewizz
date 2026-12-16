@@ -27,7 +27,7 @@ No compressed request bodies, multipart, upgrades or tunnels initially. Reject u
 
 ## Configuration and lifecycle
 
-One local TOML configuration file: listener, fixed upstream, policy path and optional mode. M2 validates these keys; initial policy limits are fixed. Blocking is default. An explicit observe mode (M4) may forward policy violations but never overrides transport safety or invalid startup policy. A validated restart activates a changed policy; deployment rollback restores the previous validated file and binary. Planned for M7 (not implemented): SIGHUP recompiles the policy and swaps it atomically for new requests. An invalid policy, or a change to listener, upstream or mode, is rejected, and the active policy stays in force.
+One local TOML configuration file: listener, fixed upstream, policy path and optional mode. M2 validates these keys; initial policy limits are fixed. Blocking is default. An explicit observe mode (M4) may forward policy violations but never overrides transport safety or invalid startup policy. A validated restart activates a changed policy; deployment rollback restores the previous validated file and binary. Planned for M7 ([#18](https://github.com/mycaravam-crypto/firewizz/issues/18), not implemented): SIGHUP recompiles the policy and swaps it atomically for new requests. An invalid policy, or a change to listener, upstream or mode, is rejected, and the active policy stays in force.
 
 CLI: help/version, offline `firewizz check [--config <path>]` and `firewizz serve [--config <path>]`, which runs the same check before binding. Invalid startup exits nonzero; graceful shutdown stops acceptance and drains within a bounded deadline.
 
