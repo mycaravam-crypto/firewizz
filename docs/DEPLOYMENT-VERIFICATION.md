@@ -8,7 +8,7 @@ Run on Linux x86-64 with Docker Compose and curl:
 bash tools/compose-smoke.sh
 ```
 
-The fixture builds a locked release, checks the mounted policy offline, starts an isolated backend and a loopback-only Caddy proxy, probes a declared health operation, verifies allowed and denied requests, checks the backend POST count, tests backend outage and shutdown. Port 18080 must be free. Cleanup removes only the generated Compose project. Local HTTP is intentional; production TLS remains at the existing terminator.
+The fixture builds a locked release, checks the mounted policy offline, starts an isolated backend and a loopback-only Caddy proxy, probes a declared health operation, verifies allowed and denied requests, checks the backend POST count, tests backend outage and shutdown. Port 18080 must be free. CI runs the same script in the compose-smoke job on every pull request and push to main. Cleanup removes only the generated Compose project. Local HTTP is intentional; production TLS remains at the existing terminator.
 
 The image currently uses glibc and Debian slim as a development candidate, not the final scratch/distroless decision. Image tags are development references, not verified digest pins. M5 must compare libc/footprint before choosing the final base. The final image needs generated third-party notices, SBOM, digest-pinned bases, measured resource limits and a verified release entrypoint. No public admin endpoint is introduced.
 
@@ -22,4 +22,4 @@ The fixture backend is for smoke testing only, not a performance baseline. Numer
 
 ## Additional resilience evidence
 
-The transport suite now includes connection saturation and bounded shutdown tests using the existing loopback fixture. These do not replace real-policy tests. The Compose smoke test also inspects host port bindings, numeric runtime user and read-only root filesystem. CI and the integrated container must execute these checks before acceptance.
+The transport suite now includes connection saturation and bounded shutdown tests using the existing loopback fixture. These do not replace real-policy tests. The Compose smoke test also inspects host port bindings, numeric runtime user and read-only root filesystem. The compose-smoke CI job executes these checks against the built container.

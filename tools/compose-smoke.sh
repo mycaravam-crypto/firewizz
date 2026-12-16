@@ -41,5 +41,7 @@ id=$(docker compose ps -q firewizz)
 docker compose stop api
 [[ "$(code "$url/health")" == 502 ]]
 docker compose stop firewizz
-docker compose logs --no-color firewizz | grep -q '"kind":"shutdown"'
+# Capture first: with pipefail, grep -q could SIGPIPE the log writer.
+events=$(docker compose logs --no-color firewizz)
+grep -q '"kind":"shutdown"' <<<"$events"
 echo "Compose smoke checks passed"
