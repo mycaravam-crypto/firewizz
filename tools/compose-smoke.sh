@@ -155,6 +155,8 @@ event=$(reload)
 [[ "$(field reason "$event")" == invalid_policy ]]
 [[ "$(field policy_digest "$event")" == "$initial" ]]
 [[ "$(valid_post)" == 200 ]]
+# Still serving the active policy, so still healthy (#31).
+docker compose exec -T firewizz firewizz health
 
 # 4. Directory mount, file renamed into place: the reload sees it.
 cp "$health_only" "$FIREWIZZ_FILES/openapi.yaml.new"
@@ -168,6 +170,8 @@ before=$(posts)
 [[ "$(posts)" == "$before" ]]
 docker compose stop api
 [[ "$(code "$url/health")" == 502 ]]
+# A backend outage is not a Firewizz readiness failure.
+docker compose exec -T firewizz firewizz health
 docker compose stop firewizz
 # Capture first: with pipefail, grep -q could SIGPIPE the log writer.
 events=$(docker compose logs --no-color firewizz)

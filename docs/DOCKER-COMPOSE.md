@@ -105,7 +105,7 @@ Preserve the path and query; include any exact /api route if your application us
 - Run `docker compose config --quiet`.
 - Run the offline policy check with the same mounted files: `docker compose run --rm --no-deps firewizz check` (the M6 image must verify the entrypoint and default config path). Before the image exists, use `cargo run --locked -- check --config examples/firewizz.toml` locally.
 - Run `docker compose up -d` and inspect `docker compose logs firewizz`.
-- Wait for `docker compose ps` to report Firewizz as healthy. The image healthcheck runs `firewizz health`, which validates the mounted config and performs a 500 ms TCP connect to the configured listener (mapping wildcard addresses to loopback). The probe opens no HTTP/admin endpoint and requires no shell. The reverse proxy uses `depends_on: condition: service_healthy`.
+- Wait for `docker compose ps` to report Firewizz as healthy. The image healthcheck runs `firewizz health`, which validates the mounted config and performs a 500 ms TCP connect to the configured listener (mapping wildcard addresses to loopback). It does not read the policy: `serve` binds only after the policy validates, and a policy edit that a reload rejected leaves the running server healthy on its active policy. It does not check the backend either. The probe opens no HTTP/admin endpoint and requires no shell. The reverse proxy uses `depends_on: condition: service_healthy`.
 - Send known valid and invalid requests via the existing TLS endpoint; verify denied requests never reach the backend. Verify application authorization and absence of direct backend exposure.
 
 ### Policy updates
