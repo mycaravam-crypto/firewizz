@@ -54,6 +54,7 @@ fn verdict(decision: Decision<'_>) -> Verdict<'_> {
         Reason::UnknownRoute => PolicyRejection::UnknownRoute,
         Reason::MethodNotAllowed => PolicyRejection::MethodNotAllowed,
         Reason::InvalidParameter => PolicyRejection::InvalidParameter,
+        Reason::InvalidHeader => PolicyRejection::InvalidHeader,
         Reason::InvalidMediaType => PolicyRejection::InvalidMediaType,
         Reason::InvalidJson => PolicyRejection::InvalidJson,
         Reason::InvalidPath | Reason::UnexpectedBody | Reason::MissingBody => {

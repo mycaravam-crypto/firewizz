@@ -92,6 +92,7 @@ pub enum PolicyRejection {
     UnknownRoute,
     MethodNotAllowed,
     InvalidParameter,
+    InvalidHeader,
     InvalidMediaType,
     InvalidJson,
     /// Missing or unexpected body for the matched operation.
@@ -134,6 +135,8 @@ pub enum Reason {
     UnknownRoute,
     MethodNotAllowed,
     InvalidParameter,
+    /// A forwarded infrastructure header breaks its fixed format.
+    InvalidHeader,
     InvalidMediaType,
     InvalidJson,
     BodySchemaViolation,
@@ -164,6 +167,7 @@ impl From<PolicyRejection> for Reason {
             PolicyRejection::UnknownRoute => Self::UnknownRoute,
             PolicyRejection::MethodNotAllowed => Self::MethodNotAllowed,
             PolicyRejection::InvalidParameter => Self::InvalidParameter,
+            PolicyRejection::InvalidHeader => Self::InvalidHeader,
             PolicyRejection::InvalidMediaType => Self::InvalidMediaType,
             PolicyRejection::InvalidJson => Self::InvalidJson,
             PolicyRejection::InvalidRequest => Self::InvalidRequest,
@@ -249,6 +253,7 @@ mod tests {
                 PolicyRejection::UnknownRoute,
                 PolicyRejection::MethodNotAllowed,
                 PolicyRejection::InvalidParameter,
+                PolicyRejection::InvalidHeader,
                 PolicyRejection::InvalidMediaType,
                 PolicyRejection::InvalidJson,
                 PolicyRejection::InvalidRequest,

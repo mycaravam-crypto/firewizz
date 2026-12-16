@@ -48,7 +48,7 @@ docker compose logs --no-log-prefix firewizz \
 
 An empty result means enforce would have blocked none of that traffic. Unknown routes are logged as `unmatched` with the method only, never the path; find the path in the reverse proxy's access log at the same time. Fix each finding in the client or in the backend's spec, reload the policy, and repeat. Changing `mode` needs a restart.
 
-Only the policy-defined operation template is logged; unknown or inconsistent operations use unmatched. Credentials remain the backend's responsibility. The upstream Host is rewritten to the configured authority. Browser metadata headers (Referer, Accept-Language, Sec-Fetch-* and the others listed in [POLICY.md](POLICY.md)) and User-Agent are admitted but removed before forwarding in enforce mode; observe mode forwards them unchanged so it never alters what the backend receives. Origin, Accept and Accept-Encoding are forwarded for CORS and content negotiation ([#24](https://github.com/mycaravam-crypto/firewizz/issues/24), [#26](https://github.com/mycaravam-crypto/firewizz/issues/26) A1). Use a private backend network and never configure a bypass.
+Only the policy-defined operation template is logged; unknown or inconsistent operations use unmatched. Credentials remain the backend's responsibility. The upstream Host is rewritten to the configured authority. Browser metadata headers (Referer, Accept-Language, Sec-Fetch-* and the others listed in [POLICY.md](POLICY.md)) and User-Agent are admitted but removed before forwarding in enforce mode; observe mode forwards them unchanged so it never alters what the backend receives. Origin, Accept and Accept-Encoding are forwarded for CORS and content negotiation ([#24](https://github.com/mycaravam-crypto/firewizz/issues/24), [#26](https://github.com/mycaravam-crypto/firewizz/issues/26) A1). Forwarded infrastructure headers must match the fixed formats in [POLICY.md](POLICY.md); a mismatch is the policy reason `invalid_header` (`would_block` in observe mode) ([#36](https://github.com/mycaravam-crypto/firewizz/issues/36)). Use a private backend network and never configure a bypass.
 
 ## Trusted proxy setting
 
@@ -74,7 +74,7 @@ Firewizz does not check where a connection comes from: the setting trusts every 
 | Reason codes | HTTP behavior |
 |---|---|
 | unknown_route, method_not_allowed | 404 (uniform to avoid route enumeration) |
-| invalid_request, invalid_framing, invalid_host, invalid_forwarding, unsupported_method, invalid_parameter, invalid_json, body_schema_violation, validation_limit | 400 |
+| invalid_request, invalid_framing, invalid_host, invalid_forwarding, unsupported_method, invalid_parameter, invalid_header, invalid_json, body_schema_violation, validation_limit | 400 |
 | request_timeout | 408 |
 | request_too_large | 413 |
 | uri_too_long | 414 |
