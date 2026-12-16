@@ -315,7 +315,9 @@ fn sighup_reloads_a_valid_policy_and_keeps_serving_on_rejection() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(stderr.contains("policy reload rejected: invalid policy"));
-    assert!(stderr.contains("policy reload rejected: listen, upstream or mode changed"));
+    assert!(
+        stderr.contains("policy reload rejected: listen, upstream, mode or trusted_proxy changed")
+    );
 
     let requests: Vec<_> = seen
         .iter()

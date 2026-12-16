@@ -18,18 +18,19 @@ A successful check reports the operation count and 64-character SHA-256 digest. 
 
 ## Configuration
 
-Three required keys; all others are rejected except the explicit optional mode.
+Three required keys; all others are rejected except the explicit optional mode and trusted_proxy.
 
 ```toml
 listen = "0.0.0.0:8080"
 upstream = "http://api:8080"
 policy = "openapi.yaml"
 # mode = "enforce"  # default; "observe" is an explicit M4 deployment choice
+# trusted_proxy = "truncated"  # or "full"; default: unset; see PROXY.md
 ```
 
-The listener is a numeric IP socket address with nonzero port. The upstream is a fixed HTTP service name or IPv4 address with an explicit nonzero port, no credentials, query or base path. TLS terminates outside Firewizz. Relative policy paths resolve relative to the config file, not the current working directory. Absolute paths are permitted for container mounts. Only trusted, local regular files are accepted. M3 transport limits use fixed initial defaults; no unused limit settings are introduced in M2.
+The listener is a numeric IP socket address with nonzero port. The upstream is a fixed HTTP service name or IPv4 address with an explicit nonzero port, no credentials, query or base path. TLS terminates outside Firewizz. Relative policy paths resolve relative to the config file, not the current working directory. Absolute paths are permitted for container mounts. `trusted_proxy` is `"full"` or `"truncated"`; any other value is rejected. Only trusted, local regular files are accepted. M3 transport limits use fixed initial defaults; no unused limit settings are introduced in M2.
 
-Digest version 1: SHA-256 of the fixed domain separator "firewizz-policy-v1" followed by a NUL and, in order, the canonical listen address, canonical upstream authority URL (lowercase host), configured policy path, mode name, and original policy bytes. Each field is prefixed by its unsigned 64-bit big-endian byte length. Comments/order in TOML do not affect the digest; changes to raw policy bytes do. This is an identity/checksum, not a signature.
+Digest version 2: SHA-256 of the fixed domain separator "firewizz-policy-v2" followed by a NUL and, in order, the canonical listen address, canonical upstream authority URL (lowercase host), configured policy path, mode name, trusted proxy setting (`full`, `truncated`, or empty when unset), and original policy bytes. Version 1 had no trusted proxy field, so every digest changed with version 2. Each field is prefixed by its unsigned 64-bit big-endian byte length. Comments/order in TOML do not affect the digest; changes to raw policy bytes do. This is an identity/checksum, not a signature.
 
 ## Supported document and operation profile
 
@@ -46,8 +47,8 @@ Digest version 1: SHA-256 of the fixed domain separator "firewizz-policy-v1" fol
 | Query | One canonical nonempty name=value per declared key; no duplicate, unknown, empty, percent-encoded or plus-encoded keys/values |
 | Parameter values | Nonempty ASCII RFC 3986 unreserved tokens only; integer text must be canonical decimal, boolean text true/false |
 | Application headers | Declared scalar headers only, case-insensitive names, exactly one value; same unreserved token profile |
-| Infrastructure headers | Host, Content-Length, Content-Type, Authorization, Cookie, Accept, Accept-Encoding, User-Agent exempt from application declaration; no duplicates. M3 owns framing and strips untrusted forwarding/hop-by-hop metadata before validation. Backend owns credentials |
-| Browser metadata headers | Accept-Language, Origin, Referer, Cache-Control, Pragma, Priority, DNT, Sec-GPC, Sec-Fetch-Site/Mode/Dest/User, Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform: exempt and passed through unvalidated like User-Agent ([#24](https://github.com/mycaravam-crypto/firewizz/issues/24)); exactly one value each; cannot be declared. Backend owns any use of them (CORS, CSRF checks) |
+| Infrastructure headers | Host, Content-Length, Content-Type, Authorization, Cookie, Accept, Accept-Encoding, User-Agent exempt from application declaration; no duplicates. M3 owns framing and strips hop-by-hop and forwarding metadata before validation; with `trusted_proxy` set, the proxy's validated X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host remain and are exempt too (they cannot be declared). Authorization, Cookie, Content-Type, Accept, Accept-Encoding and Origin must also match a fixed format within a length limit, otherwise `invalid_header` ([#36](https://github.com/mycaravam-crypto/firewizz/issues/36)): Authorization is a scheme and one token68 (Bearer, Basic; no Digest parameter lists), at most 4 KiB; Cookie is `name=value` pairs of RFC 6265 cookie-octets, at most 4 KiB; Content-Type and each Accept element are `type/subtype` with token or simple quoted parameters (no `\`, `,` or `;` inside quotes); Accept-Encoding is a list of codings; Origin is `null` or `http(s)://` plus a lowercase host or bracketed IPv6 and an optional port. Backend owns credentials: the format says nothing about validity |
+| Browser metadata headers | Accept-Language, Origin, Referer, Cache-Control, Pragma, Priority, DNT, Sec-GPC, Sec-Fetch-Site/Mode/Dest/User, Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform: exempt from declaration so browsers work ([#24](https://github.com/mycaravam-crypto/firewizz/issues/24)); exactly one value each; cannot be declared. In enforce mode all of them except Origin, plus User-Agent, are **removed before forwarding**, so their unvalidated values never reach the backend ([#26](https://github.com/mycaravam-crypto/firewizz/issues/26) A1). Origin is forwarded unvalidated for CORS; the backend owns any use of it |
 | Body | JSON on POST/PUT/PATCH only if declared; absent body allowed only when optional; unexpected body denied |
 | Media type | application/json only, case-insensitive, optional single charset=utf-8; no +json or other parameters. A policy may also list `text/json` and `application/*+json` next to `application/json` (ASP.NET MVC does); they compile out with a `check` warning and are never admitted. Any other media type fails compilation |
 | Components | schemas and securitySchemes only; request schemas may use same-document #/components/schemas/Name references; no siblings, remote/file refs, other ref categories or cycles in expanded request schemas |
@@ -103,7 +104,7 @@ All limits are provisional fixed safety bounds, not measured throughput or memor
 
 ## Validation and M3/M4 integration contract
 
-Use CheckedPolicy::load before binding a listener; it returns typed configuration, an immutable Policy and its digest. The policy exposes its declared operations and validates a complete normalized request representation (method, raw path/query, end-to-end headers and bounded body). The result identifies a policy-defined operation and typed reason. Only Allow permits forwarding in enforce mode. M4 may treat BodySchemaViolation as would_block in explicitly selected observe mode, because it is returned only after all other checks and strict JSON parsing pass. Missing/unexpected body, invalid JSON, method, parameter or media errors, and all limits remain blocking. In events, a missing or unexpected body is reported as invalid_request and a policy-side size limit as validation_limit. Transport framing, connection deadlines, client authority and hop-by-hop fields remain M3 responsibilities.
+Use CheckedPolicy::load before binding a listener; it returns typed configuration, an immutable Policy and its digest. The policy exposes its declared operations and validates a complete normalized request representation (method, raw path/query, end-to-end headers and bounded body). The result identifies a policy-defined operation and typed reason. Only Allow permits forwarding in enforce mode. In explicitly selected observe mode every denial is forwarded and logged as would_block with its reason ([PROXY.md](PROXY.md#enforcement-and-observe-mode)); transport framing and limits still block. In events, a missing or unexpected body is reported as invalid_request and a policy-side size limit as validation_limit. Transport framing, connection deadlines, client authority and hop-by-hop fields remain M3 responsibilities.
 
 The backend still owns authentication, authorization, tenant isolation, method semantics and business rules. It must not be directly exposed. Policy conformance does not guarantee safe arbitrary string contents.
 

@@ -31,7 +31,11 @@ M2 TOML configuration, validated by `firewizz check`:
 listen = "0.0.0.0:8080"
 upstream = "http://api:8080"
 policy = "/etc/firewizz/openapi.yaml"
+# The reverse proxy is Firewizz's only client; log client addresses truncated.
+trusted_proxy = "truncated"
 ```
+
+`trusted_proxy` lets the reverse proxy's `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` reach the API, so the backend sees the real client address, and adds the client to Firewizz's request events (`"full"` or `"truncated"`). It trusts whoever reaches Firewizz, so keep the reverse proxy its only client: only the proxy and Firewizz on the internal `firewall` network, and no published Firewizz port. Without the key, all forwarding headers are removed and events carry no client. See the [trusted proxy setting](PROXY.md#trusted-proxy-setting).
 
 Blocking is the default. M3 defines transport limits. Do not include secrets in the policy. See [the supported OpenAPI profile](POLICY.md).
 
@@ -84,7 +88,7 @@ handle /api/* {
 }
 ```
 
-Preserve the path and query; include any exact /api route if your application uses it. Keep existing TLS, non-API routes and authentication. Do not strip the path unless the policy and backend intentionally use that representation. Configure trusted forwarding metadata consistently with the runtime contract. For Nginx or Traefik, likewise change the existing API upstream to firewizz:8080.
+Preserve the path and query; include any exact /api route if your application uses it. Keep existing TLS, non-API routes and authentication. Do not strip the path unless the policy and backend intentionally use that representation. Caddy's default `reverse_proxy` already sets what the [trusted proxy setting](PROXY.md#trusted-proxy-setting) expects; [INTEGRATION.md](INTEGRATION.md#reverse-proxy-and-client-addresses) has the Caddy and nginx details. For Nginx or Traefik, likewise change the existing API upstream to firewizz:8080.
 
 ### 4. Validate and start (after M6)
 
@@ -99,7 +103,7 @@ Preserve the path and query; include any exact /api route if your application us
 
 Validate offline, replace the trusted policy file and run `docker compose up -d --force-recreate firewizz` to pick up replaced bind mounts. Check the active policy digest and repeat smoke tests. Roll back by restoring the previous validated policy and verified image and recreating. Never bypass the firewall on failure. A single instance may briefly interrupt availability.
 
-To update the policy without interrupting availability, send SIGHUP instead of recreating: `docker compose kill -s HUP firewizz`. Then confirm a `policy_reloaded` event with the expected digest in `docker compose logs firewizz`. A `policy_reload_rejected` event means the previous policy is still active. Changes to `listen`, `upstream` or `mode` are rejected on reload and still need a recreate.
+To update the policy without interrupting availability, send SIGHUP instead of recreating: `docker compose kill -s HUP firewizz`. Then confirm a `policy_reloaded` event with the expected digest in `docker compose logs firewizz`. A `policy_reload_rejected` event means the previous policy is still active. Changes to `listen`, `upstream`, `mode` or `trusted_proxy` are rejected on reload and still need a recreate.
 
 With the single-file bind mounts shown above, the container keeps seeing the file's original inode. If the host replaces the policy by renaming a new file into place, as many editors and deployment tools do, the container does not see the change, and a reload compiles the old policy again. Check the digest in the `policy_reloaded` event. For SIGHUP reloads, either overwrite the file in place (a partially written file is rejected; signal again once it is complete), or mount the directory instead (`./firewizz:/etc/firewizz:ro`) and rename new files into it. The Compose smoke test (`tools/compose-smoke.sh`) checks each of these cases: in-place overwrite and rename with single-file mounts, and rename with a directory mount.
 

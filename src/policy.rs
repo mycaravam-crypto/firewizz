@@ -49,6 +49,8 @@ pub enum Reason {
     UnknownRoute,
     MethodNotAllowed,
     InvalidParameter,
+    /// A forwarded infrastructure header breaks its fixed format (#36).
+    InvalidHeader,
     InvalidMediaType,
     InvalidJson,
     UnexpectedBody,
@@ -335,6 +337,9 @@ impl Policy {
         }
         if !operation.parameters.valid(path, query, headers) {
             return deny(Reason::InvalidParameter);
+        }
+        if !crate::headers::valid(headers) {
+            return deny(Reason::InvalidHeader);
         }
         let Some(contract) = &operation.body else {
             return if body.is_empty() {

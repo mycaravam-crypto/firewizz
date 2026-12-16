@@ -7,9 +7,9 @@ How to put Firewizz in front of an API that already exists. The steps and pitfal
 1. **Export the spec from a fresh build of the application**, not from a hand-written copy. Generated specs follow the code; hand-written ones drift. Confirm the binary you run was built from the current source: in the first integration a silently failed build left an old binary in place, and several rounds of findings came from a spec that was missing endpoints. For Swashbuckle, start the API in `Development` (it needs no database to serve the spec) and fetch `/swagger/v1/swagger.json`, or read it from `ISwaggerProvider` in a test (below). Firewizz reads JSON policies directly.
 2. **Run `firewizz check`.** It prints one line per error, each with a JSON pointer, so the first run over a large generated spec lists the work before you change any code. Each operation compiles on its own, so an error in one does not hide errors in others. Document-wide errors (OpenAPI version, `info`, `servers`, `components`, top-level `security`, references, route syntax, the operation and schema limits) still stop the check where they occur; fix those and run it again. At most 100 errors are listed, followed by a count of the rest.
 3. **Fix the cause in the backend, not in the exported file.** The policy is regenerated with every release, so hand edits to it get lost. Before adding a bound, check whether the code already declares it and the generator drops it (see [ASP.NET Core and Swashbuckle](#aspnet-core-and-swashbuckle)); then export again.
-4. **Check every client call against the spec, then replay the risky ones.** List the routes, query parameters and bodies your frontend sends and match them against the policy. Then send the unusual shapes (no body, an empty `{}` body, large numbers, optional filters) through `firewizz serve` on loopback, headers included. Observe mode lets only body schema violations through; unknown routes, parameters, headers, media types and unexpected bodies are blocked even there, so the first deploy can't find those for you.
+4. **Check every client call against the spec, then replay the risky ones.** List the routes, query parameters and bodies your frontend sends and match them against the policy. Then send the unusual shapes (no body, an empty `{}` body, large numbers, optional filters) through `firewizz serve` on loopback, headers included. Observe mode forwards whatever the policy would block and logs it, so a mistake found here only saves a round trip, not an outage.
 5. **Keep the policy current automatically.** Commit the generated spec as the policy, add a test that regenerates it and fails when the committed copy is stale, and add a CI step that runs `firewizz check` on it. Firewizz refuses to start on a policy it can't compile, which takes every API route down.
-6. **Deploy in observe mode** as described in [Docker Compose integration](DOCKER-COMPOSE.md), watch for `would_block` events, then switch to enforce. Until a release image exists, Compose can build Firewizz from a pinned commit: `build: context: https://github.com/mycaravam-crypto/firewizz.git#<sha>`.
+6. **Deploy in observe mode** as described in [Docker Compose integration](DOCKER-COMPOSE.md), watch for `would_block` events, fix each one in the client or the spec, and switch to enforce once none remain ([PROXY.md](PROXY.md#enforcement-and-observe-mode) has the query). Until a release image exists, Compose can build Firewizz from a pinned commit: `build: context: https://github.com/mycaravam-crypto/firewizz.git#<sha>`.
 
 ## Who fixes what
 
@@ -41,11 +41,35 @@ What the first integration needed, all in the backend ([shifty#190](https://gith
 
 ## Browser clients
 
-- Browsers attach metadata to every fetch/XHR request. Firewizz passes the usual set (Accept-Language, Origin, Referer, Sec-Fetch-*, Sec-CH-UA*, Priority, Cache-Control, Pragma, DNT, Sec-GPC) through without validation; see [POLICY.md](POLICY.md). Any other header your client adds, such as `X-Requested-With` or a tenant header, must be declared in the policy, and its value must be a plain token.
+- Browsers attach metadata to every fetch/XHR request. Firewizz admits the usual set (Accept-Language, Origin, Referer, Sec-Fetch-*, Sec-CH-UA*, Priority, Cache-Control, Pragma, DNT, Sec-GPC), but in enforce mode it removes everything except Origin, plus User-Agent, before forwarding. If your backend reads one of them (logging User-Agent, localizing by Accept-Language), it stops receiving it once you enforce: observe mode reports the names in each event's `metadata_headers`. See [POLICY.md](POLICY.md). Any other header your client adds, such as `X-Requested-With` or a tenant header, must be declared in the policy, and its value must be a plain token.
 - A cross-origin frontend sends CORS preflight `OPTIONS` requests. Declare `OPTIONS` on those routes, or serve the frontend from the same origin through the same reverse proxy (as the first integration does) so no preflight happens.
 - `<input type="time">` yields `HH:mm`; `format: time` requires `HH:mm:ss`. The first integration's frontend already appended `:00`. Check that yours does too.
 - Query values must be unreserved tokens. Dates and UUIDs are fine; values containing spaces, colons or commas are not. Make clients drop empty filters (`teamId: value || undefined` in axios) instead of sending `teamId=`.
-- A client that posts `{}` to an endpoint that declares no body is blocked (`invalid_request`), even in observe mode. The first integration's token refresh did this, which would have logged every user out after one access-token lifetime. Send no body instead.
+- A client that posts `{}` to an endpoint that declares no body is blocked in enforce mode (`invalid_request`); observe mode forwards it and logs `would_block`. The first integration's token refresh did this, which would have logged every user out after one access-token lifetime. Send no body instead.
+
+## Reverse proxy and client addresses
+
+Without configuration, Firewizz removes every forwarding header, so the backend's audit log and rate limits see only Firewizz's address, and Firewizz's events carry no client. Set `trusted_proxy = "truncated"` (or `"full"`) to pass the reverse proxy's validated `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` on and to log the client ([PROXY.md](PROXY.md#trusted-proxy-setting), [#38](https://github.com/mycaravam-crypto/firewizz/issues/38)). The setting trusts every peer, so the proxy must be Firewizz's only client, and the proxy must overwrite, not append to, what a client sends.
+
+**Caddy.** The default `reverse_proxy firewizz:8080` is enough: it sets all three headers and ignores client-supplied values unless you configure Caddy's own `trusted_proxies` (only do that if another proxy sits in front of Caddy).
+
+**nginx.** Overwrite the headers explicitly, and use HTTP/1.1 to the upstream; nginx defaults to HTTP/1.0, which Firewizz rejects:
+
+```nginx
+location /api/ {
+    proxy_pass http://firewizz:8080;
+    proxy_http_version 1.1;
+    proxy_set_header X-Forwarded-For $remote_addr;  # not $proxy_add_x_forwarded_for, which keeps client values
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+}
+```
+
+If nginx itself sits behind a load balancer, set `$remote_addr` to the real client with the `real_ip` module first.
+
+**Backend.** Let the framework read the headers only from Firewizz. In ASP.NET Core, enable `ForwardedHeadersMiddleware` for `XForwardedFor | XForwardedProto | XForwardedHost` and add Firewizz's network to `KnownNetworks` (by default only loopback is trusted), so `HttpContext.Connection.RemoteIpAddress` becomes the client.
+
+**Events.** Request events then carry `client`; fail2ban or the proxy can ban by it, for example on repeated `block` decisions. Use `"truncated"` (IPv4 /24, IPv6 /48) when logs must not hold full addresses; the backend still receives the full one.
 
 ## For the next integration
 

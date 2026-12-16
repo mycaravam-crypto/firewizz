@@ -59,7 +59,9 @@ fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
         );
     }
     if checked.config().mode() == Mode::Observe {
-        eprintln!("warning: configuration explicitly selects observe mode");
+        eprintln!(
+            "warning: configuration explicitly selects observe mode: policy violations are forwarded, not blocked"
+        );
     }
     Ok(checked)
 }
@@ -101,7 +103,13 @@ fn serve(path: &Path) -> ExitCode {
         return runtime_failure("cannot start runtime");
     };
     let policy = Arc::new(CompiledPolicy::new(policy, digest));
-    let Ok((proxy, events)) = Proxy::new(upstream, policy, config.mode(), std::io::stdout()) else {
+    let Ok((proxy, events)) = Proxy::new(
+        upstream,
+        policy,
+        config.mode(),
+        config.trusted_proxy(),
+        std::io::stdout(),
+    ) else {
         return runtime_failure("cannot start event writer");
     };
     let proxy = Arc::new(proxy);
