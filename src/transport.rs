@@ -102,7 +102,8 @@ fn one_header<'a>(
     headers: &'a HeaderMap,
     name: HeaderName,
 ) -> Result<Option<&'a HeaderValue>, Reason> {
-    let mut values = headers.get_all(name).iter();
+    let all = headers.get_all(name);
+    let mut values = all.iter();
     let first = values.next();
     if values.next().is_some() {
         return Err(Reason::InvalidFraming);
@@ -168,7 +169,7 @@ fn check_headers(headers: &HeaderMap, limits: Limits) -> Result<Option<usize>, R
 
 fn connection_tokens(headers: &HeaderMap) -> Result<Vec<HeaderName>, Reason> {
     let mut tokens = Vec::new();
-    for value in headers.get_all(CONNECTION) {
+    for value in headers.get_all(CONNECTION).iter() {
         let text = value.to_str().map_err(|_| Reason::InvalidFraming)?;
         for token in text.split(',') {
             let name = HeaderName::from_bytes(token.trim().as_bytes())
