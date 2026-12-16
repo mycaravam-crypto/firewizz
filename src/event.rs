@@ -1,6 +1,7 @@
 //! Bounded metadata-only JSONL output. Request tasks never wait for the writer.
 
 use crate::gate::{Action, ApiMethod, Mode, Operation, PolicyDigest, Reason};
+use crate::reload::ReloadRejection;
 use serde::Serialize;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -44,6 +45,15 @@ pub(crate) enum Details {
         total: u64,
         writer_failed: bool,
     },
+    /// The record's policy_digest is the newly active policy.
+    PolicyReloaded {
+        previous_digest: String,
+        operations: usize,
+    },
+    /// The record's policy_digest is the policy that remains active.
+    PolicyReloadRejected {
+        reason: ReloadRejection,
+    },
 }
 
 #[derive(Serialize)]
@@ -58,6 +68,7 @@ struct Event {
 
 struct Queued {
     timestamp: SystemTime,
+    digest: PolicyDigest,
     details: Details,
 }
 
@@ -105,6 +116,7 @@ impl EventWorker {
 }
 
 impl EventSink {
+    /// `digest` labels writer-generated records until the first queued record.
     pub(crate) fn start<W: Write + Send + 'static>(
         writer: W,
         mode: Mode,
@@ -134,9 +146,11 @@ impl EventSink {
         Ok((Self { sender, counters }, worker))
     }
 
-    pub(crate) fn emit(&self, details: Details) {
+    /// `digest` identifies the policy that decided or applies to the record.
+    pub(crate) fn emit(&self, digest: PolicyDigest, details: Details) {
         let queued = Queued {
             timestamp: SystemTime::now(),
+            digest,
             details,
         };
         if self.counters.failed.load(Ordering::Acquire) || self.sender.try_send(queued).is_err() {
@@ -172,7 +186,7 @@ fn write_events(
     mut writer: impl Write,
     receiver: Receiver<Queued>,
     mode: Mode,
-    digest: PolicyDigest,
+    mut digest: PolicyDigest,
     counters: &Counters,
 ) -> io::Result<()> {
     let mut next_report = Instant::now() + REPORT_INTERVAL;
@@ -181,6 +195,8 @@ fn write_events(
         let wait = next_report.saturating_duration_since(Instant::now());
         match receiver.recv_timeout(wait) {
             Ok(queued) => {
+                // Writer-generated drop reports use the most recent policy context.
+                digest = queued.digest;
                 if counters.failed.load(Ordering::Acquire)
                     || write_event(&mut writer, mode, digest, queued.timestamp, queued.details)
                         .is_err()
@@ -286,18 +302,35 @@ mod tests {
         let capture = Capture::default();
         let digest = PolicyDigest::new([0xab; 32]);
         let (sink, worker) = EventSink::start(capture.clone(), Mode::Enforce, digest, 8).unwrap();
+        let reloaded = PolicyDigest::new([0xcd; 32]);
         let operation = Operation::new(ApiMethod::Post, "/items/{id}").unwrap();
-        sink.emit(Details::Request(RequestRecord {
-            request_id: 1,
-            operation: operation_name(Some(&operation)),
-            method: Some(ApiMethod::Post),
-            decision: Action::Block,
-            reason: Reason::BodySchemaViolation,
-            status: 400,
-            duration_ms: 2,
-            upstream_failure: None,
-        }));
-        sink.emit(Details::Shutdown);
+        sink.emit(
+            digest,
+            Details::Request(RequestRecord {
+                request_id: 1,
+                operation: operation_name(Some(&operation)),
+                method: Some(ApiMethod::Post),
+                decision: Action::Block,
+                reason: Reason::BodySchemaViolation,
+                status: 400,
+                duration_ms: 2,
+                upstream_failure: None,
+            }),
+        );
+        sink.emit(
+            reloaded,
+            Details::PolicyReloaded {
+                previous_digest: digest.hex(),
+                operations: 3,
+            },
+        );
+        sink.emit(
+            reloaded,
+            Details::PolicyReloadRejected {
+                reason: ReloadRejection::InvalidPolicy,
+            },
+        );
+        sink.emit(reloaded, Details::Shutdown);
         drop(sink);
         assert_eq!(worker.finish(Duration::from_secs(2)).unwrap().dropped, 0);
         let bytes = capture.0.lock().unwrap();
@@ -306,7 +339,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(records.len(), 3);
+        assert_eq!(records.len(), 5);
         assert_eq!(records[0]["schema_version"], 1);
         assert_eq!(records[0]["operation"], "/items/{id}");
         assert_eq!(records[0]["mode"], "enforce");
@@ -316,7 +349,22 @@ mod tests {
         for key in ["path", "query", "headers", "body", "client_ip"] {
             assert!(records[0].get(key).is_none());
         }
-        assert_eq!(records[2]["kind"], "dropped_events");
+        assert_eq!(records[1]["kind"], "policy_reloaded");
+        assert_eq!(records[1]["policy_digest"], reloaded.hex());
+        assert_eq!(records[1]["previous_digest"], digest.hex());
+        assert_eq!(records[1]["operations"], 3);
+        assert_eq!(records[2]["kind"], "policy_reload_rejected");
+        assert_eq!(records[2]["reason"], "invalid_policy");
+        assert_eq!(records[2]["policy_digest"], reloaded.hex());
+        for key in ["path", "error", "message"] {
+            assert!(records[2].get(key).is_none());
+        }
+        assert_eq!(records[4]["kind"], "dropped_events");
+        assert_eq!(
+            records[4]["policy_digest"],
+            reloaded.hex(),
+            "latest policy context"
+        );
     }
 
     struct PausedWriter {
@@ -351,10 +399,10 @@ mod tests {
         };
         let (sink, worker) =
             EventSink::start(writer, Mode::Observe, PolicyDigest::new([0; 32]), 1).unwrap();
-        sink.emit(Details::Ready);
+        sink.emit(PolicyDigest::new([0; 32]), Details::Ready);
         ready.recv_timeout(Duration::from_secs(2)).unwrap();
-        sink.emit(Details::Ready);
-        sink.emit(Details::Ready);
+        sink.emit(PolicyDigest::new([0; 32]), Details::Ready);
+        sink.emit(PolicyDigest::new([0; 32]), Details::Ready);
         assert_eq!(sink.stats().dropped, 1);
         release.send(()).unwrap();
         drop(sink);
@@ -377,7 +425,7 @@ mod tests {
     fn writer_failure_is_reported_at_shutdown() {
         let (sink, worker) =
             EventSink::start(BrokenWriter, Mode::Enforce, PolicyDigest::new([0; 32]), 1).unwrap();
-        sink.emit(Details::Ready);
+        sink.emit(PolicyDigest::new([0; 32]), Details::Ready);
         drop(sink);
         assert!(worker.finish(Duration::from_secs(2)).is_err());
     }

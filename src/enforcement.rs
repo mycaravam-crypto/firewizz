@@ -18,6 +18,10 @@ impl CompiledPolicy {
             digest: PolicyDigest::new(digest),
         }
     }
+
+    pub fn operation_count(&self) -> usize {
+        self.policy.operations().count()
+    }
 }
 
 impl RequestPolicy for CompiledPolicy {

@@ -162,6 +162,7 @@ impl Drop for Backend {
 
 struct Running {
     address: SocketAddr,
+    proxy: Arc<Proxy>,
     shutdown: oneshot::Sender<()>,
     task: JoinHandle<io::Result<()>>,
     worker: EventWorker,
@@ -186,11 +187,13 @@ impl Running {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (shutdown, stop) = oneshot::channel();
-        let task = tokio::spawn(Arc::new(proxy).serve(listener, async {
+        let proxy = Arc::new(proxy);
+        let task = tokio::spawn(Arc::clone(&proxy).serve(listener, async {
             let _ = stop.await;
         }));
         Self {
             address,
+            proxy,
             shutdown,
             task,
             worker,
@@ -199,6 +202,7 @@ impl Running {
     }
 
     async fn stop(self) -> Vec<Value> {
+        drop(self.proxy);
         self.shutdown.send(()).unwrap();
         timeout(Duration::from_secs(6), self.task)
             .await
@@ -687,4 +691,291 @@ async fn compiled_policy_accepts_requests_relayed_by_a_reverse_proxy() {
     assert_eq!(backend.accepted(), 1);
     let request = events.iter().find(|e| e["kind"] == "request").unwrap();
     assert_eq!(request["reason"], "allowed");
+}
+
+const EXAMPLE_SPEC: &str = include_str!("../examples/openapi.yaml");
+
+/// The example policy without its `POST /items` operation.
+fn compiled_without_item_post() -> crate::enforcement::CompiledPolicy {
+    let (head, tail) = EXAMPLE_SPEC.split_once("  /items:\n").unwrap();
+    let (_, components) = tail.split_once("components:\n").unwrap();
+    let spec = format!("{head}components:\n{components}");
+    crate::enforcement::CompiledPolicy::new(
+        crate::policy::Policy::compile(spec.as_bytes()).unwrap(),
+        [0xef; 32],
+    )
+}
+
+fn request_digests(events: &[Value]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter(|e| e["kind"] == "request")
+        .map(|e| {
+            (
+                e["reason"].as_str().unwrap().to_owned(),
+                e["policy_digest"].as_str().unwrap()[..2].to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn reload_applies_to_new_requests_without_closing_the_listener() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+    )
+    .await;
+    let item = item_post(r#"{"name":"pen","quantity":2}"#);
+    assert_status(&exchange(proxy.address, &item).await, 200);
+    assert_eq!(backend.accepted(), 1);
+
+    let replacement = compiled_without_item_post();
+    let operations = replacement.operation_count();
+    assert_eq!(operations, 3);
+    proxy.proxy.activate(Arc::new(replacement), operations);
+
+    // The same listener now denies the removed operation before any upstream use.
+    assert_status(&exchange(proxy.address, &item).await, 404);
+    assert_eq!(backend.accepted(), 1);
+    let still_declared =
+        b"GET /api/items/7 HTTP/1.1\r\nHost: public.test\r\nX-Tenant: alpha\r\n\r\n";
+    assert_status(&exchange(proxy.address, still_declared).await, 200);
+    assert_eq!(backend.accepted(), 2);
+
+    let events = proxy.stop().await;
+    assert_eq!(
+        request_digests(&events),
+        [
+            ("allowed", "cd"),
+            ("unknown_route", "ef"),
+            ("allowed", "ef")
+        ]
+        .map(|(reason, digest)| (reason.to_owned(), digest.to_owned()))
+    );
+    let reloaded: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "policy_reloaded")
+        .collect();
+    assert_eq!(reloaded.len(), 1);
+    assert_eq!(reloaded[0]["policy_digest"], "ef".repeat(32));
+    assert_eq!(reloaded[0]["previous_digest"], "cd".repeat(32));
+    assert_eq!(reloaded[0]["operations"], 3);
+    let shutdown = events.iter().find(|e| e["kind"] == "shutdown").unwrap();
+    assert_eq!(shutdown["policy_digest"], "ef".repeat(32));
+}
+
+#[tokio::test]
+async fn in_flight_request_keeps_the_policy_it_started_with() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+    )
+    .await;
+    let request = item_post(r#"{"name":"pen","quantity":2}"#);
+    let split = request.len() - 8;
+    let mut socket = TcpStream::connect(proxy.address).await.unwrap();
+    socket.write_all(&request[..split]).await.unwrap();
+    // The request ID is assigned after the policy snapshot is taken.
+    timeout(Duration::from_secs(5), async {
+        while proxy.proxy.request_ids.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("request handler started");
+
+    let replacement = compiled_without_item_post();
+    let operations = replacement.operation_count();
+    proxy.proxy.activate(Arc::new(replacement), operations);
+
+    socket.write_all(&request[split..]).await.unwrap();
+    let mut response = Vec::new();
+    timeout(Duration::from_secs(5), socket.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_status(&response, 200);
+    assert_eq!(backend.accepted(), 1);
+    // A request that starts after the reload uses the new policy.
+    assert_status(&exchange(proxy.address, &request).await, 404);
+    assert_eq!(backend.accepted(), 1);
+
+    let events = proxy.stop().await;
+    assert_eq!(
+        request_digests(&events),
+        [("allowed", "cd"), ("unknown_route", "ef")]
+            .map(|(reason, digest)| (reason.to_owned(), digest.to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn rejected_reload_keeps_the_active_policy_and_keeps_serving() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+    )
+    .await;
+    let trigger = Arc::new(tokio::sync::Notify::new());
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&attempts);
+    let reloads = tokio::spawn(crate::reload::run(
+        Arc::clone(&trigger),
+        Arc::clone(&proxy.proxy),
+        move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Err(crate::reload::ReloadError::RestartRequired)
+        },
+    ));
+    trigger.notify_one();
+    timeout(Duration::from_secs(5), async {
+        let recorded = || {
+            let bytes = proxy.capture.0.lock().unwrap();
+            bytes.windows(22).any(|w| w == b"policy_reload_rejected")
+        };
+        while !recorded() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("rejection recorded");
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    let item = item_post(r#"{"name":"pen","quantity":2}"#);
+    assert_status(&exchange(proxy.address, &item).await, 200);
+    assert_eq!(backend.accepted(), 1);
+
+    reloads.abort();
+    let _ = reloads.await;
+    let events = proxy.stop().await;
+    let rejected = events
+        .iter()
+        .find(|e| e["kind"] == "policy_reload_rejected")
+        .unwrap();
+    assert_eq!(rejected["reason"], "restart_required");
+    assert_eq!(rejected["policy_digest"], "cd".repeat(32));
+    assert!(events.iter().all(|e| e["kind"] != "policy_reloaded"));
+    assert!(
+        events
+            .iter()
+            .all(|e| e["policy_digest"] == "cd".repeat(32).as_str())
+    );
+}
+
+#[tokio::test]
+async fn reload_triggers_during_a_compile_coalesce_into_one_follow_up() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+    )
+    .await;
+    let (entered, mut compiles) = tokio::sync::mpsc::unbounded_channel();
+    let (release_sender, release_receiver) = std::sync::mpsc::channel::<()>();
+    let release = Arc::new(Mutex::new(release_receiver));
+    let active = Arc::new(AtomicUsize::new(0));
+    let overlapped = Arc::new(AtomicUsize::new(0));
+    let load = {
+        let release = Arc::clone(&release);
+        let active = Arc::clone(&active);
+        let overlapped = Arc::clone(&overlapped);
+        move || {
+            if active.fetch_add(1, Ordering::SeqCst) > 0 {
+                overlapped.fetch_add(1, Ordering::SeqCst);
+            }
+            entered.send(()).unwrap();
+            release.lock().unwrap().recv().unwrap();
+            active.fetch_sub(1, Ordering::SeqCst);
+            Ok(compiled_without_item_post())
+        }
+    };
+    let trigger = Arc::new(tokio::sync::Notify::new());
+    let reloads = tokio::spawn(crate::reload::run(
+        Arc::clone(&trigger),
+        Arc::clone(&proxy.proxy),
+        load,
+    ));
+
+    trigger.notify_one();
+    timeout(Duration::from_secs(5), compiles.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    // A burst while the first compile is blocked.
+    for _ in 0..5 {
+        trigger.notify_one();
+    }
+    release_sender.send(()).unwrap();
+    timeout(Duration::from_secs(5), compiles.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    release_sender.send(()).unwrap();
+    // No further compile follows the single coalesced one.
+    assert!(
+        timeout(Duration::from_millis(200), compiles.recv())
+            .await
+            .is_err()
+    );
+    assert_eq!(overlapped.load(Ordering::SeqCst), 0);
+
+    reloads.abort();
+    let _ = reloads.await;
+    let events = proxy.stop().await;
+    let reloaded = events
+        .iter()
+        .filter(|e| e["kind"] == "policy_reloaded")
+        .count();
+    assert_eq!(reloaded, 2);
+}
+
+#[tokio::test]
+async fn shutdown_during_a_reload_compile_is_not_delayed_by_it() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+    )
+    .await;
+    let (entered, mut compiles) = tokio::sync::mpsc::unbounded_channel();
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let blocked = Arc::new(Mutex::new(blocked));
+    let trigger = Arc::new(tokio::sync::Notify::new());
+    let reloads = tokio::spawn(crate::reload::run(
+        Arc::clone(&trigger),
+        Arc::clone(&proxy.proxy),
+        move || {
+            entered.send(()).unwrap();
+            let _ = blocked.lock().unwrap().recv();
+            Ok(compiled_without_item_post())
+        },
+    ));
+    trigger.notify_one();
+    timeout(Duration::from_secs(5), compiles.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    // As in `serve`: stop reloading, then shut down. The blocked compile
+    // holds no event sink, so the final flush completes without it.
+    reloads.abort();
+    let _ = reloads.await;
+    let events = timeout(Duration::from_secs(10), proxy.stop())
+        .await
+        .expect("shutdown not delayed by the compile");
+    drop(release);
+    assert!(events.iter().all(|e| e["kind"] != "policy_reloaded"));
+    assert_eq!(events.last().unwrap()["kind"], "dropped_events");
 }

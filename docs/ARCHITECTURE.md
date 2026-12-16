@@ -15,7 +15,7 @@ A single process loads typed configuration and compiles a local OpenAPI policy b
 
 Use the same validated representation for forwarding; do not introduce interpretation differences through rewriting. Preserve valid end-to-end semantics, remove hop-by-hop fields and handle trusted proxy metadata explicitly. Do not follow upstream redirects automatically. Connection reuse is bounded; no automatic request retries. Accept only origin-form request targets. Request bodies are read completely and validated before any upstream connection is used; how a chunked client body is forwarded (for example re-framed with an explicit length) is an M3 decision covered by tests.
 
-Suggested modules (create only when needed): main, config, proxy, policy, validate, event. The policy core does not depend on networking. A single immutable compiled policy is shared across requests. No database or remote policy service.
+Suggested modules (create only when needed): main, config, proxy, policy, validate, event. The policy core does not depend on networking. Each compiled policy is immutable and shared across requests; a validated reload replaces it atomically, and every request uses the one snapshot it started with. No database or remote policy service.
 
 ## Initial supported policy profile
 
@@ -27,9 +27,9 @@ No compressed request bodies, multipart, upgrades or tunnels initially. Reject u
 
 ## Configuration and lifecycle
 
-One local TOML configuration file: listener, fixed upstream, policy path and optional mode. M2 validates these keys; initial policy limits are fixed. Blocking is default. An explicit observe mode (M4) may forward policy violations but never overrides transport safety or invalid startup policy. A validated restart activates a changed policy; deployment rollback restores the previous validated file and binary. Planned for M7 ([#18](https://github.com/mycaravam-crypto/firewizz/issues/18), not implemented): SIGHUP recompiles the policy and swaps it atomically for new requests. An invalid policy, or a change to listener, upstream or mode, is rejected, and the active policy stays in force.
+One local TOML configuration file: listener, fixed upstream, policy path and optional mode. M2 validates these keys; initial policy limits are fixed. Blocking is default. An explicit observe mode (M4) may forward policy violations but never overrides transport safety or invalid startup policy. A validated restart or a SIGHUP reload activates a changed policy; deployment rollback restores the previous validated file and binary. The reload ([#18](https://github.com/mycaravam-crypto/firewizz/issues/18)) re-runs the startup check on the blocking pool, so the compile stays off the request path, and replaces the policy for requests that start afterwards. An invalid policy, or a change to listener, upstream or mode, is rejected, and the active policy stays in force. Reloads never run concurrently: triggers during a compile coalesce into one follow-up. Shutdown stops reloading, and an unfinished compile is abandoned after a bounded wait.
 
-CLI: help/version, offline `firewizz check [--config <path>]` and `firewizz serve [--config <path>]`, which runs the same check before binding. Invalid startup exits nonzero; graceful shutdown stops acceptance and drains within a bounded deadline.
+CLI: help/version, offline `firewizz check [--config <path>]` and `firewizz serve [--config <path>]`, which runs the same check before binding and on each SIGHUP. Invalid startup exits nonzero; graceful shutdown stops acceptance and drains within a bounded deadline.
 
 ## Errors
 

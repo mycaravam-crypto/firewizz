@@ -9,6 +9,7 @@ mod input;
 mod parameters;
 pub mod policy;
 pub mod proxy;
+pub mod reload;
 mod response;
 pub mod route;
 mod schema;

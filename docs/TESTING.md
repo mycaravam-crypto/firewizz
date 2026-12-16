@@ -8,7 +8,7 @@ Tests are part of each increment, not a final cleanup phase.
 | Contract | Independently authored valid/invalid fixtures for each supported OpenAPI construct; unsupported constructs fail startup |
 | Integration | Real loopback listener and recording backend; denied requests send zero bytes; allowed requests preserve semantics |
 | Security | Ambiguous/malformed inputs, policy trust boundary, redaction, dependency checks and bounded local fuzzing |
-| Resilience | Slow clients, concurrency saturation, upstream outage, logging failure, shutdown and restart/rollback |
+| Resilience | Slow clients, concurrency saturation, upstream outage, logging failure, shutdown and restart/rollback, policy reload (valid, invalid, startup-setting change, in-flight requests, coalesced triggers, shutdown during reload) |
 | Performance | Direct vs proxied p50/p95/p99 latency, RPS, peak RSS and stripped binary size |
 | Deployment | Non-root container, isolated backend, read-only policy, smoke test |
 

@@ -84,7 +84,18 @@ Each request produces one event, for example:
 
 Events contain the policy's route template and a stable reason code, never raw paths, query values, headers or bodies. The full catalogue is in [PROXY.md](PROXY.md).
 
-## 6. Stop
+## 6. Update the policy without a restart
+
+Edit `quickstart/openapi.yaml`, check it, then send SIGHUP to the running process from another terminal:
+
+```sh
+./target/release/firewizz check --config quickstart/firewizz.toml
+kill -HUP "$(pgrep -x firewizz)"
+```
+
+New requests use the new policy and requests already in progress finish under the old one. Firewizz logs `policy_reloaded` with the previous and new digests. If the policy is invalid, or `listen`, `upstream` or `mode` changed, it logs `policy_reload_rejected` with a reason code and keeps serving with the active policy; details go to stderr. Write the new policy to a temporary file and rename it into place, so a half-written file is never read. (A half-written file is rejected, but you would have to signal again.)
+
+## 7. Stop
 
 Press Ctrl-C (or send SIGTERM). Firewizz stops accepting connections, drains in-flight requests within a bounded deadline, logs `shutdown`, and exits with code 0.
 

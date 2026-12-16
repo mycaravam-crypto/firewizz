@@ -1,8 +1,11 @@
 //! Fixed-upstream HTTP/1.1 enforcement. The application cannot serve without a policy.
 
 use crate::event::{Details, EventSink, EventStats, EventWorker, RequestRecord, operation_name};
-use crate::gate::{Action, ApiMethod, Assessment, Mode, Reason, RequestPolicy, assess};
+use crate::gate::{
+    Action, ApiMethod, Assessment, Mode, PolicyDigest, Reason, RequestPolicy, assess,
+};
 use crate::head::admit;
+use crate::reload::ReloadRejection;
 use crate::response::{AbortOnDrop, ResponseBody, stream};
 use crate::transport::{Limits, prepare, strip_hop_headers};
 use bytes::Bytes;
@@ -15,8 +18,8 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use std::convert::Infallible;
 use std::future::Future;
 use std::io::{self, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -34,11 +37,14 @@ struct RequestContext {
     id: u64,
     method: Option<ApiMethod>,
     started: Instant,
+    digest: PolicyDigest,
 }
 
 pub struct Proxy {
     upstream: Upstream,
-    policy: Arc<dyn RequestPolicy>,
+    /// Replaced only by a validated reload. Each request clones one snapshot
+    /// when it starts and uses it for its whole lifetime.
+    policy: RwLock<Arc<dyn RequestPolicy>>,
     mode: Mode,
     limits: Limits,
     events: EventSink,
@@ -58,7 +64,7 @@ impl Proxy {
         Ok((
             Self {
                 upstream,
-                policy,
+                policy: RwLock::new(policy),
                 mode,
                 limits: Limits::default(),
                 events,
@@ -72,6 +78,40 @@ impl Proxy {
         self.events.stats()
     }
 
+    /// The lock is held only to clone or replace the pointer, never across
+    /// validation. Neither operation can panic while holding it, so
+    /// poisoning is not reachable; recover the value rather than abort.
+    fn active_policy(&self) -> Arc<dyn RequestPolicy> {
+        Arc::clone(&self.policy.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Replace the active policy for requests that start from now on.
+    /// The caller must have completely validated `policy`.
+    pub fn activate(&self, policy: Arc<dyn RequestPolicy>, operations: usize) {
+        let digest = policy.digest();
+        let previous = std::mem::replace(
+            &mut *self.policy.write().unwrap_or_else(PoisonError::into_inner),
+            policy,
+        );
+        self.events.emit(
+            digest,
+            Details::PolicyReloaded {
+                previous_digest: previous.digest().hex(),
+                operations,
+            },
+        );
+    }
+
+    /// Record a rejected reload; the active policy stays in force.
+    pub fn reject_reload(&self, reason: ReloadRejection) {
+        self.emit(Details::PolicyReloadRejected { reason });
+    }
+
+    /// Records not decided by a request snapshot use the active policy.
+    fn emit(&self, details: Details) {
+        self.events.emit(self.active_policy().digest(), details);
+    }
+
     /// Stop accepting on shutdown, drain until the deadline, then abort.
     /// No background task may outlive its request except the bounded log writer.
     pub async fn serve(
@@ -79,7 +119,7 @@ impl Proxy {
         listener: TcpListener,
         shutdown: impl Future<Output = ()> + Send,
     ) -> io::Result<()> {
-        self.events.emit(Details::Startup {
+        self.emit(Details::Startup {
             version: env!("CARGO_PKG_VERSION"),
             warning: if self.mode == Mode::Observe {
                 Some("OBSERVE MODE: body schema violations are not blocked")
@@ -87,7 +127,7 @@ impl Proxy {
                 None
             },
         });
-        self.events.emit(Details::Ready);
+        self.emit(Details::Ready);
         let permits = Arc::new(Semaphore::new(self.limits.connections));
         let mut tasks = JoinSet::new();
         tokio::pin!(shutdown);
@@ -97,7 +137,7 @@ impl Proxy {
                 _ = &mut shutdown => break,
                 joined = tasks.join_next(), if !tasks.is_empty() => {
                     if joined.is_some_and(|result| result.is_err()) {
-                        self.events.emit(Details::Transport {
+                        self.emit(Details::Transport {
                             reason: Reason::TransportFailure,
                             request_id: None,
                         });
@@ -110,7 +150,7 @@ impl Proxy {
                     let (socket, _) = match accepted {
                         Ok(accepted) => accepted,
                         Err(_) => {
-                            self.events.emit(Details::Transport {
+                            self.emit(Details::Transport {
                                 reason: Reason::TransportFailure,
                                 request_id: None,
                             });
@@ -119,7 +159,7 @@ impl Proxy {
                         }
                     };
                     let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-                        self.events.emit(Details::Transport {
+                        self.emit(Details::Transport {
                             reason: Reason::ConnectionLimit,
                             request_id: None,
                         });
@@ -142,7 +182,7 @@ impl Proxy {
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
         }
-        self.events.emit(Details::Shutdown);
+        self.emit(Details::Shutdown);
         Ok(())
     }
 
@@ -173,7 +213,7 @@ impl Proxy {
         let socket = match admit(socket, self.limits).await {
             Ok(socket) => socket,
             Err(reason) => {
-                self.events.emit(Details::Transport {
+                self.emit(Details::Transport {
                     reason,
                     request_id: None,
                 });
@@ -197,7 +237,7 @@ impl Proxy {
         let connection = builder.serve_connection(TokioIo::new(socket), service);
         let duration = self.limits.header_timeout + self.limits.request_timeout;
         if !matches!(timeout(duration, connection).await, Ok(Ok(()))) {
-            self.events.emit(Details::Transport {
+            self.emit(Details::Transport {
                 reason: Reason::TransportFailure,
                 request_id: None,
             });
@@ -206,11 +246,15 @@ impl Proxy {
 
     async fn handle(&self, request: Request<Incoming>) -> Response<ResponseBody> {
         let started = Instant::now();
+        // Snapshot before the request becomes observable through its ID, so
+        // a reload that starts after the ID is assigned cannot affect it.
+        let policy = self.active_policy();
         let request_id = self.request_ids.fetch_add(1, Ordering::Relaxed);
         let context = RequestContext {
             id: request_id,
             method: ApiMethod::parse(request.method()),
             started,
+            digest: policy.digest(),
         };
         let deadline = started + self.limits.request_timeout;
         let body_deadline = deadline.min(started + self.limits.body_timeout);
@@ -237,7 +281,7 @@ impl Proxy {
 
         // This is the only path to forward(): a complete request must receive
         // an explicit policy decision. A policy panic unwinds this connection.
-        let mut assessment = assess(self.mode, &request, self.policy.validate(&request));
+        let mut assessment = assess(self.mode, &request, policy.validate(&request));
         if Instant::now() >= deadline {
             assessment.action = Action::Block;
             assessment.reason = Reason::RequestTimeout;
@@ -248,7 +292,7 @@ impl Proxy {
             return response;
         }
 
-        let (response, failure) = match self.forward(request, deadline, request_id).await {
+        let (response, failure) = match self.forward(request, deadline, context).await {
             Ok(response) => (response, None),
             Err(reason) => (rejection(reason), Some(reason)),
         };
@@ -263,23 +307,27 @@ impl Proxy {
         status: StatusCode,
         upstream_failure: Option<Reason>,
     ) {
-        self.events.emit(Details::Request(RequestRecord {
-            request_id: context.id,
-            operation: operation_name(assessment.operation),
-            method: context.method,
-            decision: assessment.action,
-            reason: assessment.reason,
-            status: status.as_u16(),
-            duration_ms: u64::try_from(context.started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            upstream_failure,
-        }));
+        self.events.emit(
+            context.digest,
+            Details::Request(RequestRecord {
+                request_id: context.id,
+                operation: operation_name(assessment.operation),
+                method: context.method,
+                decision: assessment.action,
+                reason: assessment.reason,
+                status: status.as_u16(),
+                duration_ms: u64::try_from(context.started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX),
+                upstream_failure,
+            }),
+        );
     }
 
     async fn forward(
         &self,
         request: Request<Bytes>,
         deadline: Instant,
-        request_id: u64,
+        context: RequestContext,
     ) -> Result<Response<ResponseBody>, Reason> {
         let connect_deadline = deadline.min(Instant::now() + self.limits.connect_timeout);
         let socket = timeout_at(
@@ -316,7 +364,8 @@ impl Proxy {
             deadline,
             self.limits.response_idle,
             self.events.clone(),
-            request_id,
+            context.digest,
+            context.id,
             connection,
         );
         Ok(Response::from_parts(parts, body))

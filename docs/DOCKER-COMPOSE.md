@@ -99,6 +99,10 @@ Preserve the path and query; include any exact /api route if your application us
 
 Validate offline, replace the trusted policy file and run `docker compose up -d --force-recreate firewizz` to pick up replaced bind mounts. Check the active policy digest and repeat smoke tests. Roll back by restoring the previous validated policy and verified image and recreating. Never bypass the firewall on failure. A single instance may briefly interrupt availability.
 
+To update the policy without interrupting availability, send SIGHUP instead of recreating: `docker compose kill -s HUP firewizz`. Then confirm a `policy_reloaded` event with the expected digest in `docker compose logs firewizz`. A `policy_reload_rejected` event means the previous policy is still active. Changes to `listen`, `upstream` or `mode` are rejected on reload and still need a recreate.
+
+With the single-file bind mounts shown above, the container keeps seeing the file's original inode. If the host replaces the policy by renaming a new file into place, as many editors and deployment tools do, the container does not see the change, and a reload compiles the old policy again. Check the digest in the `policy_reloaded` event. For SIGHUP reloads, either overwrite the file in place (a partially written file is rejected; signal again once it is complete), or mount the directory instead (`./firewizz:/etc/firewizz:ro`) and rename new files into it. Not yet verified in the M6 Compose smoke test.
+
 ## Local development without an existing proxy
 
 For local tests only, publish Firewizz on a loopback-bound port (for example 127.0.0.1:8080:8080), keeping the API unpublished. Do not expose plaintext HTTP publicly; production requires a TLS terminator.

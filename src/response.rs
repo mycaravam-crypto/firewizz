@@ -1,7 +1,7 @@
 //! Bounded streaming of unvalidated upstream response bodies.
 
 use crate::event::{Details, EventSink};
-use crate::gate::Reason;
+use crate::gate::{PolicyDigest, Reason};
 use bytes::Bytes;
 use http_body_util::{BodyExt, combinators::UnsyncBoxBody};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
@@ -47,6 +47,7 @@ struct TimedBody {
     idle: Duration,
     deadline: Instant,
     events: EventSink,
+    digest: PolicyDigest,
     request_id: u64,
     done: bool,
     _connection: AbortOnDrop,
@@ -56,10 +57,13 @@ impl TimedBody {
     fn interrupted(&mut self) {
         if !self.done {
             self.done = true;
-            self.events.emit(Details::Transport {
-                reason: Reason::ResponseInterrupted,
-                request_id: Some(self.request_id),
-            });
+            self.events.emit(
+                self.digest,
+                Details::Transport {
+                    reason: Reason::ResponseInterrupted,
+                    request_id: Some(self.request_id),
+                },
+            );
         }
     }
 }
@@ -125,6 +129,7 @@ pub(crate) fn stream(
     deadline: Instant,
     idle: Duration,
     events: EventSink,
+    digest: PolicyDigest,
     request_id: u64,
     connection: AbortOnDrop,
 ) -> ResponseBody {
@@ -135,6 +140,7 @@ pub(crate) fn stream(
         idle,
         deadline,
         events,
+        digest,
         request_id,
         done: false,
         _connection: connection,
