@@ -27,13 +27,13 @@ The probe checks a closed JSON object, default YAML 1.1 scalar coercion versus s
 
 ## Results (2026-12-16)
 
-The `Policy spike` workflow runs `bash tools/policy-spike.sh` on every pull request that changes it (Ubuntu 24.04, x86_64-unknown-linux-gnu, pinned rustc 1.100.1, stripped LTO build); its job log contains the resolved lockfiles and licence metadata. All assertions passed. Dependency counts are unique `cargo tree` entries including the probe crate itself, not a production SBOM; lockfiles are freshly resolved on each run, so sizes can drift slightly.
+The `Policy spike` workflow runs `bash tools/policy-spike.sh` on every pull request that changes it (Ubuntu 24.04, x86_64-unknown-linux-gnu, pinned rustc 1.100.1, stripped LTO build); its job log contains the resolved lockfiles and licence metadata. Figures below are from [policy spike run 49780697319](https://github.com/mycaravam-crypto/firewizz/actions/runs/49780697319); a local run on the same toolchain was within 1.2 KB. All assertions passed. Dependency counts are unique `cargo tree` entries including the probe crate itself, not a production SBOM; lockfiles are freshly resolved on each run, so sizes can drift slightly.
 
 | Candidate | Composition | Dependency entries | Binary (bytes) | Delta from M1 (294,720) |
 |---|---|---|---|---|
-| parse-only | serde-saphyr, serde_json | 25 | 1,280,784 | +986,064 |
-| raw | + jsonschema (no default features) | 92 | 6,019,520 | +5,724,800 |
-| typed | + openapiv3 | 95 | 7,619,368 | +7,324,648 |
+| parse-only | serde-saphyr, serde_json | 25 | 1,280,912 | +986,192 |
+| raw | + jsonschema (no default features) | 92 | 6,020,672 | +5,725,952 |
+| typed | + openapiv3 | 95 | 7,620,520 | +7,325,800 |
 
 Observed behaviour:
 
