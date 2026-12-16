@@ -104,9 +104,13 @@ fn cookie_octets(value: &str) -> bool {
 
 fn cookie_values(header: Option<&http::HeaderValue>) -> Option<BTreeMap<&str, &str>> {
     let mut values = BTreeMap::new();
-    let Some(header) = header else { return Some(values) };
+    let Some(header) = header else {
+        return Some(values);
+    };
     let header = header.to_str().ok()?;
-    if header.len() > 4096 || header.is_empty() { return None; }
+    if header.len() > 4096 || header.is_empty() {
+        return None;
+    }
     for pair in header.split(';') {
         let pair = pair.strip_prefix(' ').unwrap_or(pair);
         let (name, value) = pair.split_once('=')?;
