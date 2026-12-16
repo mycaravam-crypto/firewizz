@@ -2,137 +2,34 @@
 
 use crate::event::{Details, EventSink, EventStats, EventWorker, RequestRecord, operation_name};
 use crate::gate::{Action, ApiMethod, Assessment, Mode, Reason, RequestPolicy, assess};
+use crate::response::{AbortOnDrop, ResponseBody, stream};
 use crate::transport::{Limits, prepare, strip_hop_headers};
 use bytes::Bytes;
 use http::header::{CONNECTION, CONTENT_TYPE, UPGRADE};
 use http::{HeaderValue, Request, Response, StatusCode};
-use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
-use hyper::body::{Body, Frame, Incoming, SizeHint};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::convert::Infallible;
-use std::fmt;
 use std::future::Future;
 use std::io::{self, Write};
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::task::{Context, Poll};
-use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
-use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::{Instant, Sleep, sleep_until, timeout, timeout_at};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, timeout, timeout_at};
 
 pub use crate::transport::Upstream;
 
 const EVENT_CAPACITY: usize = 1024;
 
-type ResponseBody = UnsyncBoxBody<Bytes, BodyError>;
-
-#[derive(Debug)]
-enum BodyError {
-    Timeout,
-    Upstream,
-}
-
-impl fmt::Display for BodyError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Timeout => "upstream response deadline",
-            Self::Upstream => "upstream response interrupted",
-        })
-    }
-}
-
-impl std::error::Error for BodyError {}
-
-struct AbortOnDrop(JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// A streamed response owns the upstream connection and its absolute/idle deadline.
-struct TimedBody {
-    incoming: Pin<Box<Incoming>>,
-    timer: Pin<Box<Sleep>>,
-    idle: Duration,
-    deadline: Instant,
-    events: EventSink,
-    request_id: u64,
-    done: bool,
-    _connection: AbortOnDrop,
-}
-
-impl TimedBody {
-    fn interrupted(&mut self) {
-        if !self.done {
-            self.done = true;
-            self.events.emit(Details::Transport {
-                reason: Reason::ResponseInterrupted,
-                request_id: Some(self.request_id),
-            });
-        }
-    }
-}
-
-impl Body for TimedBody {
-    type Data = Bytes;
-    type Error = BodyError;
-
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        let this = self.get_mut();
-        if this.done {
-            return Poll::Ready(None);
-        }
-        if this.timer.as_mut().poll(context).is_ready() {
-            this.interrupted();
-            return Poll::Ready(Some(Err(BodyError::Timeout)));
-        }
-        match this.incoming.as_mut().poll_frame(context) {
-            Poll::Ready(Some(Ok(frame))) if frame.is_trailers() => {
-                // Hop-by-hop trailers are not forwarded in the initial profile.
-                this.done = true;
-                Poll::Ready(None)
-            }
-            Poll::Ready(Some(Ok(frame))) => {
-                let next = this.deadline.min(Instant::now() + this.idle);
-                this.timer.as_mut().reset(next);
-                Poll::Ready(Some(Ok(frame)))
-            }
-            Poll::Ready(Some(Err(_))) => {
-                this.interrupted();
-                Poll::Ready(Some(Err(BodyError::Upstream)))
-            }
-            Poll::Ready(None) => {
-                this.done = true;
-                Poll::Ready(None)
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.done || self.incoming.as_ref().get_ref().is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.incoming.as_ref().get_ref().size_hint()
-    }
-}
-
-impl Drop for TimedBody {
-    fn drop(&mut self) {
-        if !self.is_end_stream() {
-            self.interrupted();
-        }
-    }
+#[derive(Clone, Copy)]
+struct RequestContext {
+    id: u64,
+    method: Option<ApiMethod>,
+    started: Instant,
 }
 
 pub struct Proxy {
@@ -286,7 +183,11 @@ impl Proxy {
     async fn handle(&self, request: Request<Incoming>) -> Response<ResponseBody> {
         let started = Instant::now();
         let request_id = self.request_ids.fetch_add(1, Ordering::Relaxed);
-        let method = ApiMethod::parse(request.method());
+        let context = RequestContext {
+            id: request_id,
+            method: ApiMethod::parse(request.method()),
+            started,
+        };
         let deadline = started + self.limits.request_timeout;
         let body_deadline = deadline.min(started + self.limits.body_timeout);
         let prepared = timeout_at(
@@ -300,9 +201,7 @@ impl Proxy {
             Err(reason) => {
                 let response = rejection(reason);
                 self.record(
-                    request_id,
-                    method,
-                    started,
+                    context,
                     Assessment {
                         action: Action::Block,
                         reason,
@@ -325,9 +224,7 @@ impl Proxy {
         if assessment.action == Action::Block {
             let response = rejection(assessment.reason);
             self.record(
-                request_id,
-                method,
-                started,
+                context,
                 assessment,
                 response.status(),
                 None,
@@ -340,9 +237,7 @@ impl Proxy {
             Err(reason) => (rejection(reason), Some(reason)),
         };
         self.record(
-            request_id,
-            method,
-            started,
+            context,
             assessment,
             response.status(),
             failure,
@@ -350,24 +245,21 @@ impl Proxy {
         response
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn record(
         &self,
-        request_id: u64,
-        method: Option<ApiMethod>,
-        started: Instant,
+        context: RequestContext,
         assessment: Assessment<'_>,
         status: StatusCode,
         upstream_failure: Option<Reason>,
     ) {
         self.events.emit(Details::Request(RequestRecord {
-            request_id,
+            request_id: context.id,
             operation: operation_name(assessment.operation),
-            method,
+            method: context.method,
             decision: assessment.action,
             reason: assessment.reason,
             status: status.as_u16(),
-            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            duration_ms: u64::try_from(context.started.elapsed().as_millis()).unwrap_or(u64::MAX),
             upstream_failure,
         }));
     }
@@ -408,18 +300,15 @@ impl Proxy {
             return Err(Reason::UpstreamUnavailable);
         }
         strip_hop_headers(&mut parts.headers).map_err(|_| Reason::UpstreamUnavailable)?;
-        let timer = sleep_until(deadline.min(Instant::now() + self.limits.response_idle));
-        let body = TimedBody {
-            incoming: Box::pin(incoming),
-            timer: Box::pin(timer),
-            idle: self.limits.response_idle,
+        let body = stream(
+            incoming,
             deadline,
-            events: self.events.clone(),
+            self.limits.response_idle,
+            self.events.clone(),
             request_id,
-            done: false,
-            _connection: connection,
-        };
-        Ok(Response::from_parts(parts, body.boxed_unsync()))
+            connection,
+        );
+        Ok(Response::from_parts(parts, body))
     }
 }
 
