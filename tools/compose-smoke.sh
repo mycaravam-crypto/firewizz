@@ -3,10 +3,18 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../deploy"
 export COMPOSE_PROJECT_NAME="firewizz-smoke-$$"
+# Mount a scratch copy so the reload checks never modify the checked-in fixture.
+FIREWIZZ_FILES=$(mktemp -d)
+export FIREWIZZ_FILES
+cp firewizz.toml openapi.yaml "$FIREWIZZ_FILES/"
+# The container user must read the files, and list the directory when it is mounted.
+chmod 755 "$FIREWIZZ_FILES"
+chmod 644 "$FIREWIZZ_FILES"/*
 cleanup() {
   status=$?
   if [[ "$status" != 0 ]]; then docker compose logs --no-color >&2 || true; fi
   docker compose down --volumes --remove-orphans || true
+  rm -rf "$FIREWIZZ_FILES"
   exit "$status"
 }
 trap cleanup EXIT
@@ -38,6 +46,88 @@ done
 id=$(docker compose ps -q firewizz)
 [[ "$(docker inspect --format '{{.Config.User}}' "$id")" == "65532:65532" ]]
 [[ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$id")" == true ]]
+
+# SIGHUP policy reload through the documented bind mounts (docs/DOCKER-COMPOSE.md).
+reloads() {
+  docker compose logs --no-color --no-log-prefix firewizz |
+    jq -Rc 'fromjson? | select(.kind == "policy_reloaded" or .kind == "policy_reload_rejected")'
+}
+# Prints the event that answers one SIGHUP.
+reload() {
+  local before all
+  before=$(reloads | wc -l)
+  docker compose kill -s HUP firewizz >/dev/null
+  for _ in $(seq 1 30); do
+    all=$(reloads)
+    if (( $(wc -l <<<"$all") > before )) && [[ -n "$all" ]]; then
+      tail -n 1 <<<"$all"
+      return
+    fi
+    sleep 1
+  done
+  echo "no reload event" >&2
+  return 1
+}
+field() { jq -r ".$1" <<<"$2"; }
+posts() { docker compose logs --no-color api | grep -c 'received POST' || true; }
+valid_post() { code -H 'Content-Type: application/json' --data '{"name":"ok"}' "$url/items"; }
+original="$FIREWIZZ_FILES/original.yaml"
+cp openapi.yaml "$original"
+# The same fixture without the POST operation.
+health_only="$FIREWIZZ_FILES/health-only.yaml"
+sed '/^  \/items:/,$d' openapi.yaml >"$health_only"
+grep -q '^  /health:' "$health_only"
+if grep -q 'items' "$health_only"; then echo "fixture still declares /items" >&2; exit 1; fi
+initial=$(docker compose logs --no-color --no-log-prefix firewizz |
+  jq -Rr 'fromjson? | select(.kind == "ready") | .policy_digest')
+[[ ${#initial} == 64 ]]
+
+# 1. Single-file mount, file overwritten in place (same inode): the reload sees it.
+cat "$health_only" >"$FIREWIZZ_FILES/openapi.yaml"
+event=$(reload)
+[[ "$(field kind "$event")" == policy_reloaded ]]
+[[ "$(field previous_digest "$event")" == "$initial" ]]
+reduced=$(field policy_digest "$event")
+[[ "$reduced" != "$initial" ]]
+before=$(posts)
+[[ "$(valid_post)" == 404 ]]
+[[ "$(posts)" == "$before" ]]
+
+# 2. Single-file mount, file renamed into place (new inode): the container keeps
+# the old inode, so the reload recompiles the policy it already has.
+cp "$original" "$FIREWIZZ_FILES/openapi.yaml.new"
+mv "$FIREWIZZ_FILES/openapi.yaml.new" "$FIREWIZZ_FILES/openapi.yaml"
+event=$(reload)
+[[ "$(field kind "$event")" == policy_reloaded ]]
+[[ "$(field policy_digest "$event")" == "$reduced" ]]
+[[ "$(valid_post)" == 404 ]]
+
+# 3. An invalid policy is rejected and the active policy stays in force.
+printf 'openapi: 3.1.0\n' >"$FIREWIZZ_FILES/openapi.yaml.new"
+docker compose -f compose.yaml -f compose.directory-mount.yaml up -d --no-deps --force-recreate firewizz
+# The recreated container mounts the directory and sees the original policy again.
+for _ in $(seq 1 30); do
+  if [[ "$(code "$url/health")" == 200 ]]; then break; fi
+  sleep 1
+done
+[[ "$(valid_post)" == 200 ]]
+mv "$FIREWIZZ_FILES/openapi.yaml.new" "$FIREWIZZ_FILES/openapi.yaml"
+event=$(reload)
+[[ "$(field kind "$event")" == policy_reload_rejected ]]
+[[ "$(field reason "$event")" == invalid_policy ]]
+[[ "$(field policy_digest "$event")" == "$initial" ]]
+[[ "$(valid_post)" == 200 ]]
+
+# 4. Directory mount, file renamed into place: the reload sees it.
+cp "$health_only" "$FIREWIZZ_FILES/openapi.yaml.new"
+mv "$FIREWIZZ_FILES/openapi.yaml.new" "$FIREWIZZ_FILES/openapi.yaml"
+event=$(reload)
+[[ "$(field kind "$event")" == policy_reloaded ]]
+[[ "$(field previous_digest "$event")" == "$initial" ]]
+[[ "$(field policy_digest "$event")" == "$reduced" ]]
+before=$(posts)
+[[ "$(valid_post)" == 404 ]]
+[[ "$(posts)" == "$before" ]]
 docker compose stop api
 [[ "$(code "$url/health")" == 502 ]]
 docker compose stop firewizz

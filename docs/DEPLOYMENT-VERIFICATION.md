@@ -2,13 +2,13 @@
 
 Development fixture, not a released image. The container runs `firewizz serve` with the mounted policy; no permissive test policy is used.
 
-Run on Linux x86-64 with Docker Compose and curl:
+Run on Linux x86-64 with Docker Compose (2.24 or later, for `!override`), curl and jq:
 
 ```sh
 bash tools/compose-smoke.sh
 ```
 
-The fixture builds a locked release, checks the mounted policy offline, starts an isolated backend and a loopback-only Caddy proxy, probes a declared health operation, verifies allowed and denied requests, checks the backend POST count, tests backend outage and shutdown. Port 18080 must be free. CI runs the same script in the compose-smoke job on every pull request and push to main. Cleanup removes only the generated Compose project. Local HTTP is intentional; production TLS remains at the existing terminator.
+The fixture builds a locked release, checks the mounted policy offline, starts an isolated backend and a loopback-only Caddy proxy, probes a declared health operation, verifies allowed and denied requests, checks the backend POST count, tests SIGHUP policy reload through the bind mounts, and tests backend outage and shutdown. The reload checks run against a scratch copy of the mounted files, so the checked-in fixture is never modified. With the single-file mounts of `compose.yaml`, an in-place overwrite is reloaded, and a file renamed into place is not seen: the reload recompiles the policy already active. An invalid policy is rejected and the active policy stays in force. With the directory mount of `compose.directory-mount.yaml`, a file renamed into place is reloaded. Removing an operation by reload stops it reaching the backend. Port 18080 must be free. CI runs the same script in the compose-smoke job on every pull request and push to main. Cleanup removes only the generated Compose project. Local HTTP is intentional; production TLS remains at the existing terminator.
 
 The image currently uses glibc and Debian slim as a development candidate, not the final scratch/distroless decision. Image tags are development references, not verified digest pins. M5 must compare libc/footprint before choosing the final base. The final image needs generated third-party notices, SBOM, digest-pinned bases, measured resource limits and a verified release entrypoint. No public admin endpoint is introduced.
 
