@@ -1,4 +1,4 @@
-# Local integration fixture only. Requires the real M2/M3 serve command.
+# Local integration fixture only; runs the real serve command and policy.
 services:
   firewizz:
     build:

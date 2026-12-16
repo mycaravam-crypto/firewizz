@@ -29,7 +29,7 @@ No compressed request bodies, multipart, upgrades or tunnels initially. Reject u
 
 One local TOML configuration file: listener, fixed upstream, policy path and optional mode. M2 validates these keys; initial policy limits are fixed. Blocking is default. An explicit observe mode (M4) may forward policy violations but never overrides transport safety or invalid startup policy. A validated restart activates a changed policy; deployment rollback restores the previous validated file and binary.
 
-CLI: help/version and offline `firewizz check [--config <path>]`. Serve remains an M3 deliverable. Invalid startup exits nonzero; graceful shutdown stops acceptance and drains within a bounded deadline.
+CLI: help/version, offline `firewizz check [--config <path>]` and `firewizz serve [--config <path>]`, which runs the same check before binding. Invalid startup exits nonzero; graceful shutdown stops acceptance and drains within a bounded deadline.
 
 ## Errors
 
