@@ -44,9 +44,11 @@ fn unsupported_arguments_are_usage_errors() {
         let output = invoke(args);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8(output.stderr)
-            .expect("UTF-8 error")
-            .contains("--help"));
+        assert!(
+            String::from_utf8(output.stderr)
+                .expect("UTF-8 error")
+                .contains("--help")
+        );
     }
 }
 
