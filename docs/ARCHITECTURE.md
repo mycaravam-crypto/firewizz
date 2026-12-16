@@ -38,3 +38,7 @@ Use standard HTTP status semantics: 404 unknown route, 405 unsupported method (w
 ## Resource envelope
 
 Bound header/body size, policy file size, reference expansion, schema complexity, concurrent requests, connection pool, validation work, read/write deadlines and event queue. Account for aggregate memory, not just per-request limits. M5 sets numeric release budgets from reproducible measurements; no unmeasured performance promises.
+
+## Implementation detail
+
+See [reverse proxy and operational events](PROXY.md) for the M3/M4 draft's request lifecycle, limits, reason codes, and integration gates.
