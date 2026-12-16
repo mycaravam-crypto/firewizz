@@ -1,0 +1,387 @@
+//! Immutable OpenAPI request policy. No network access or side effects.
+use crate::input::{self, InputError};
+use crate::parameters::Parameters;
+use crate::route::{Route, compile_routes, match_route};
+use crate::schema::{CompileError, Compiler, Schema, child, keys, object, string};
+use http::{HeaderMap, Method, header::CONTENT_TYPE};
+use serde_json::Value;
+
+pub use crate::schema::CompileError as PolicyError;
+
+const MAX_OPERATIONS: usize = 512;
+const METHODS: &[&str] = &["get", "head", "post", "put", "patch", "delete", "options"];
+
+pub struct Operation {
+    method: Method,
+    template: String,
+    parameters: Parameters,
+    body: Option<RequestBody>,
+}
+
+impl Operation {
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+
+    pub fn template(&self) -> &str {
+        &self.template
+    }
+}
+
+struct RequestBody {
+    required: bool,
+    schema: Schema,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    InvalidPath,
+    UnknownRoute,
+    MethodNotAllowed,
+    InvalidParameter,
+    InvalidMediaType,
+    InvalidJson,
+    UnexpectedBody,
+    MissingBody,
+    BodySchemaViolation,
+    RequestTooLarge,
+}
+
+pub enum Decision<'a> {
+    Allow(&'a Operation),
+    Deny {
+        operation: Option<&'a Operation>,
+        reason: Reason,
+    },
+}
+
+pub struct Policy {
+    routes: Vec<Route>,
+    operations: Vec<Vec<Operation>>,
+    declares_security: bool,
+}
+
+impl Policy {
+    pub fn compile(bytes: &[u8]) -> Result<Self, PolicyError> {
+        let document = input::document(bytes)
+            .map_err(|_| CompileError::new("", "invalid or oversized policy document"))?;
+        Self::compile_document(&document)
+    }
+
+    fn compile_document(document: &Value) -> Result<Self, PolicyError> {
+        let root = object(document, "")?;
+        keys(
+            root,
+            &["openapi", "info", "servers", "paths", "components", "security", "tags", "externalDocs"],
+            "",
+        )?;
+        let version = string(root, "openapi", "")?;
+        if !version.strip_prefix("3.0.").is_some_and(|patch| {
+            !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit())
+        }) {
+            return Err(CompileError::new("/openapi", "only OpenAPI 3.0.x supported"));
+        }
+        let info = root
+            .get("info")
+            .ok_or_else(|| CompileError::new("/info", "info required"))?;
+        let info = object(info, "/info")?;
+        string(info, "title", "/info")?;
+        string(info, "version", "/info")?;
+        if let Some(components) = root.get("components") {
+            let components = object(components, "/components")?;
+            keys(components, &["schemas", "securitySchemes"], "/components")?;
+            for key in ["schemas", "securitySchemes"] {
+                if let Some(value) = components.get(key) {
+                    object(value, &child("/components", key))?;
+                }
+            }
+        }
+        // References in annotations and response contracts are never resolved
+        // by the validator either; reject unsupported or missing targets.
+        check_references(document, document, "")?;
+        let prefix = server_prefix(root.get("servers"))?;
+        let paths = root
+            .get("paths")
+            .ok_or_else(|| CompileError::new("/paths", "paths required"))?;
+        let paths = object(paths, "/paths")?;
+        if paths.is_empty() {
+            return Err(CompileError::new("/paths", "empty policy"));
+        }
+        let templates: Vec<String> = paths
+            .keys()
+            .map(|path| format!("{prefix}{path}"))
+            .collect();
+        // Validate the unprefixed path as well, so an invalid key cannot
+        // become a valid literal after joining with a server prefix.
+        for path in paths.keys() {
+            Route::compile(path).map_err(|_| CompileError::new(&child("/paths", path), "invalid route"))?;
+        }
+        let refs: Vec<_> = templates.iter().map(String::as_str).collect();
+        let routes = compile_routes(&refs)
+            .map_err(|_| CompileError::new("/paths", "invalid, ambiguous or excessive routes"))?;
+        let mut compiler = Compiler::new(document);
+        let mut operations = Vec::new();
+        let mut count = 0;
+        let mut declares_security = root.contains_key("security")
+            || document.pointer("/components/securitySchemes").is_some();
+        if let Some(security) = root.get("security") {
+            check_security(security, document, "/security")?;
+        }
+        for ((path, item), template) in paths.iter().zip(&templates) {
+            let pointer = child("/paths", path);
+            let item = object(item, &pointer)?;
+            let mut allowed = METHODS.to_vec();
+            allowed.extend(["parameters", "summary", "description"]);
+            keys(item, &allowed, &pointer)?;
+            let mut entries = Vec::new();
+            for method in METHODS {
+                let Some(operation) = item.get(*method) else { continue };
+                count += 1;
+                if count > MAX_OPERATIONS {
+                    return Err(CompileError::new("/paths", "operation limit"));
+                }
+                let location = child(&pointer, method);
+                let operation = object(operation, &location)?;
+                keys(
+                    operation,
+                    &["tags", "summary", "description", "externalDocs", "operationId", "parameters", "requestBody", "responses", "deprecated", "security"],
+                    &location,
+                )?;
+                if let Some(security) = operation.get("security") {
+                    declares_security = true;
+                    check_security(security, document, &child(&location, "security"))?;
+                }
+                let responses = operation
+                    .get("responses")
+                    .and_then(Value::as_object)
+                    .filter(|responses| !responses.is_empty())
+                    .ok_or_else(|| CompileError::new(&location, "nonempty responses required"))?;
+                // Response schemas are outside this request-only policy.
+                for (status, response) in responses {
+                    if status != "default"
+                        && !(status.len() == 3 && status.bytes().all(|byte| byte.is_ascii_digit()))
+                    {
+                        return Err(CompileError::new(&child(&location, "responses"), "unsupported response status"));
+                    }
+                    object(response, &child(&location, "responses"))?;
+                }
+                let path_params = child(&pointer, "parameters");
+                let op_params = child(&location, "parameters");
+                let parameters = Parameters::compile(
+                    &mut compiler,
+                    template,
+                    [
+                        (&path_params, item.get("parameters")),
+                        (&op_params, operation.get("parameters")),
+                    ],
+                )?;
+                let body = if let Some(body) = operation.get("requestBody") {
+                    if !matches!(*method, "post" | "put" | "patch") {
+                        return Err(CompileError::new(&location, "request body unsupported for this method"));
+                    }
+                    Some(compile_body(&mut compiler, body, &child(&location, "requestBody"))?)
+                } else {
+                    None
+                };
+                let method = Method::from_bytes(method.to_ascii_uppercase().as_bytes())
+                    .map_err(|_| CompileError::new(&location, "invalid method"))?;
+                entries.push(Operation {
+                    method,
+                    template: template.clone(),
+                    parameters,
+                    body,
+                });
+            }
+            if entries.is_empty() {
+                return Err(CompileError::new(&pointer, "route has no supported operations"));
+            }
+            operations.push(entries);
+        }
+        Ok(Self {
+            routes,
+            operations,
+            declares_security,
+        })
+    }
+
+    pub fn operations(&self) -> impl Iterator<Item = &Operation> {
+        self.operations.iter().flatten()
+    }
+
+    pub fn declares_security(&self) -> bool {
+        self.declares_security
+    }
+
+    pub fn validate<'a>(
+        &'a self,
+        method: &Method,
+        path: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> Decision<'a> {
+        let deny = |reason| Decision::Deny {
+            operation: None,
+            reason,
+        };
+        let index = match match_route(&self.routes, path) {
+            Ok(Some(index)) => index,
+            Ok(None) => return deny(Reason::UnknownRoute),
+            Err(_) => return deny(Reason::InvalidPath),
+        };
+        let Some(operation) = self.operations[index]
+            .iter()
+            .find(|operation| operation.method() == method)
+        else {
+            return deny(Reason::MethodNotAllowed);
+        };
+        let deny = |reason| Decision::Deny {
+            operation: Some(operation),
+            reason,
+        };
+        if body.len() > input::MAX_BODY {
+            return deny(Reason::RequestTooLarge);
+        }
+        if !operation.parameters.valid(path, query, headers) {
+            return deny(Reason::InvalidParameter);
+        }
+        let Some(contract) = &operation.body else {
+            return if body.is_empty() {
+                Decision::Allow(operation)
+            } else {
+                deny(Reason::UnexpectedBody)
+            };
+        };
+        if body.is_empty() {
+            return if contract.required {
+                deny(Reason::MissingBody)
+            } else if headers.contains_key(CONTENT_TYPE) && !json_media_type(headers) {
+                deny(Reason::InvalidMediaType)
+            } else {
+                Decision::Allow(operation)
+            };
+        }
+        if !json_media_type(headers) {
+            return deny(Reason::InvalidMediaType);
+        }
+        let value = match input::json(body) {
+            Ok(value) => value,
+            Err(InputError::Size) => return deny(Reason::RequestTooLarge),
+            Err(InputError::Syntax) => return deny(Reason::InvalidJson),
+        };
+        if !contract.schema.valid(&value) {
+            return deny(Reason::BodySchemaViolation);
+        }
+        Decision::Allow(operation)
+    }
+}
+
+fn server_prefix(value: Option<&Value>) -> Result<String, CompileError> {
+    let Some(value) = value else { return Ok(String::new()) };
+    let servers = value
+        .as_array()
+        .filter(|servers| servers.len() == 1)
+        .ok_or_else(|| CompileError::new("/servers", "exactly one relative server supported"))?;
+    let server = object(&servers[0], "/servers/0")?;
+    keys(server, &["url", "description"], "/servers/0")?;
+    let url = string(server, "url", "/servers/0")?;
+    if url == "/" {
+        return Ok(String::new());
+    }
+    if url.contains(['{', '}']) || Route::compile(url).is_err() {
+        return Err(CompileError::new("/servers/0/url", "server must be a canonical relative base path"));
+    }
+    Ok(url.to_owned())
+}
+
+fn check_references(value: &Value, document: &Value, pointer: &str) -> Result<(), CompileError> {
+    match value {
+        Value::Object(object) => {
+            for (name, value) in object {
+                let location = child(pointer, name);
+                if name == "$ref" {
+                    let target = value
+                        .as_str()
+                        .and_then(|value| value.strip_prefix("#/components/schemas/"))
+                        .filter(|name| !name.is_empty() && name.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
+                        }))
+                        .ok_or_else(|| CompileError::new(&location, "only local schema references supported"))?;
+                    if document.pointer(&format!("/components/schemas/{target}")).is_none() {
+                        return Err(CompileError::new(&location, "unresolved local reference"));
+                    }
+                } else {
+                    check_references(value, document, &location)?;
+                }
+            }
+        }
+        Value::Array(values) => {
+            for (index, value) in values.iter().enumerate() {
+                check_references(value, document, &child(pointer, &index.to_string()))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn check_security(value: &Value, document: &Value, pointer: &str) -> Result<(), CompileError> {
+    let requirements = value
+        .as_array()
+        .ok_or_else(|| CompileError::new(pointer, "security must be an array"))?;
+    for requirement in requirements {
+        for (scheme, scopes) in object(requirement, pointer)? {
+            if document
+                .pointer(&child("/components/securitySchemes", scheme))
+                .is_none()
+                || !scopes.as_array().is_some_and(|scopes| scopes.iter().all(Value::is_string))
+            {
+                return Err(CompileError::new(pointer, "invalid security declaration"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn compile_body(
+    compiler: &mut Compiler<'_>,
+    value: &Value,
+    pointer: &str,
+) -> Result<RequestBody, CompileError> {
+    let body = object(value, pointer)?;
+    keys(body, &["description", "required", "content"], pointer)?;
+    let required = body
+        .get("required")
+        .map_or(Some(false), Value::as_bool)
+        .ok_or_else(|| CompileError::new(pointer, "required must be boolean"))?;
+    let content = body
+        .get("content")
+        .ok_or_else(|| CompileError::new(pointer, "content required"))?;
+    let content = object(content, &child(pointer, "content"))?;
+    let media = content
+        .get("application/json")
+        .filter(|_| content.len() == 1)
+        .ok_or_else(|| CompileError::new(pointer, "only application/json supported"))?;
+    let location = child(&child(pointer, "content"), "application/json");
+    let media = object(media, &location)?;
+    keys(media, &["schema", "example", "examples"], &location)?;
+    let schema = media
+        .get("schema")
+        .ok_or_else(|| CompileError::new(&location, "schema required"))?;
+    Ok(RequestBody {
+        required,
+        schema: compiler.compile(schema, &child(&location, "schema"))?,
+    })
+}
+
+fn json_media_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            let mut parts = value.split(';');
+            parts.next().is_some_and(|part| part.trim().eq_ignore_ascii_case("application/json"))
+                && parts.next().is_none_or(|part| part.trim().eq_ignore_ascii_case("charset=utf-8"))
+                && parts.next().is_none()
+        })
+}
