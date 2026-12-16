@@ -67,6 +67,11 @@ impl fmt::Display for CheckError {
 impl std::error::Error for CheckError {}
 
 impl Config {
+    pub fn load(path: &Path) -> Result<Self, CheckError> {
+        let bytes = bounded_file(path, MAX_CONFIG).map_err(CheckError::ReadConfig)?;
+        Self::parse(&bytes)
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, CheckError> {
         if bytes.len() > MAX_CONFIG {
             return Err(CheckError::InvalidConfig("file size limit"));
@@ -211,8 +216,7 @@ pub struct CheckedPolicy {
 
 impl CheckedPolicy {
     pub fn load(path: &Path) -> Result<Self, CheckError> {
-        let bytes = bounded_file(path, MAX_CONFIG).map_err(CheckError::ReadConfig)?;
-        let config = Config::parse(&bytes)?;
+        let config = Config::load(path)?;
         let policy_path: PathBuf = path
             .parent()
             .unwrap_or_else(|| Path::new("."))

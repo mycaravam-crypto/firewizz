@@ -82,14 +82,14 @@ fn check(path: &Path) -> ExitCode {
 }
 
 fn health(path: &Path) -> ExitCode {
-    let checked = match CheckedPolicy::load(path) {
-        Ok(checked) => checked,
+    let config = match firewizz::config::Config::load(path) {
+        Ok(config) => config,
         Err(error) => {
             eprintln!("error: {error}");
             return ExitCode::from(RUNTIME_FAILURE);
         }
     };
-    let mut address = checked.config().listen();
+    let mut address = config.listen();
     if address.ip().is_unspecified() {
         address.set_ip(match address.ip() {
             IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),

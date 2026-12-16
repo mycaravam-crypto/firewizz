@@ -132,7 +132,7 @@ fn health_fails_when_listener_is_unavailable() {
 }
 
 #[test]
-fn health_fails_when_configuration_or_policy_cannot_be_loaded() {
+fn health_fails_when_configuration_cannot_be_loaded() {
     let output = invoke(&["health", "--config", "/path/that/does/not/exist"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
