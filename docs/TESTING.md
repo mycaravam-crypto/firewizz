@@ -33,3 +33,14 @@ Measure on documented OS, hardware, compiler, dependency lock, release flags, re
 Track binary size, baseline and peak RSS, CPU, throughput and latency distribution. Establish numeric budgets in M5 based on representative measurements, then guard against regressions. Verify aggregate bounded memory at maximum permitted concurrency and body sizes.
 
 Release requires passing M1–M6 acceptance criteria, a reviewed threat model, dependency evidence and documented residual risks. These gates support functional suitability, reliability, performance efficiency, security and maintainability; they do not establish ISO certification.
+
+
+## Stable mutation campaigns
+
+Run the deterministic-seed, time-bounded mutation tests against synthetic local policy, body and path/query fixtures:
+
+```sh
+FIREWIZZ_MUTATION_SECONDS=15 cargo test --release --locked --test mutation -- --ignored --nocapture --test-threads=1
+```
+
+The dedicated workflow runs each target for at least 15 seconds of campaign wall time, records the seed and completed iteration count, and has an outer job timeout. Campaign duration is configurable from 1 to 120 seconds per target. Inputs are generated from committed fixtures and never retrieved from live traffic. These tests are supplemental stable-toolchain mutation checks, not coverage-guided fuzzing; they do not prove absence of parser defects or memory exhaustion. Full HTTP byte coverage, independent backend differential tests and resource measurements remain separate acceptance criteria. Promote any confirmed failure to a deterministic regression fixture before fixing it.
