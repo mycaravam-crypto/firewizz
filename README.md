@@ -51,6 +51,8 @@ Help and version go to stdout; usage errors go to stderr. No other commands are 
 
 ## Documentation
 
+- [Docker Compose integration (planned)](docs/DOCKER-COMPOSE.md)
+
 - [Engineering plan and scope](PLAN.md)
 - [Architecture and runtime contract](docs/ARCHITECTURE.md)
 - [Security boundaries and threat model](docs/SECURITY.md)

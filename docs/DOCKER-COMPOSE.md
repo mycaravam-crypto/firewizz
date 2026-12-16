@@ -1,0 +1,105 @@
+# Docker Compose integration
+
+**Planned, not runnable yet.** The reverse proxy, configuration parser and container image are not implemented on main. This guide defines the intended M6 deployment contract; image, configuration and CLI details must be verified before release.
+
+## Add one service to an existing stack
+
+Keep your existing TLS proxy and API. Insert Firewizz between them:
+
+```text
+Before: Client -> existing TLS proxy -> api:8080
+After:  Client -> existing TLS proxy -> firewizz:8080 -> api:8080
+```
+
+No application code changes, database, extra public port or additional proxy. Protect API routes only; retain existing UI routes. One instance protects one fixed upstream.
+
+### 1. Supply the policy
+
+Place the following files alongside your existing compose.yaml:
+
+```text
+firewizz/
+  firewizz.toml
+  openapi.yaml
+```
+
+Use the API's existing OpenAPI 3.0.x specification. The supported strict profile must be checked before activation; ordinary OpenAPI documents may contain unsupported or overly permissive schemas. Initially only the supported REST/JSON subset is in scope.
+
+Proposed TOML (not yet implemented):
+
+```toml
+listen = "0.0.0.0:8080"
+upstream = "http://api:8080"
+policy = "/etc/firewizz/openapi.yaml"
+```
+
+Blocking is the default. M2 defines the final configuration keys; M3 defines limits. Do not include secrets in the policy.
+
+### 2. Extend compose.yaml
+
+Illustrative fragment, not a standalone Compose file. Merge with existing service definitions, retaining their image, environment, storage and required private networks. Set FIREWIZZ_IMAGE to a verified release image (prefer a digest) once one exists.
+
+```yaml
+services:
+  firewizz:
+    image: ${FIREWIZZ_IMAGE:?set a verified release image}
+    volumes:
+      - ./firewizz/firewizz.toml:/etc/firewizz/firewizz.toml:ro
+      - ./firewizz/openapi.yaml:/etc/firewizz/openapi.yaml:ro
+    networks: [edge, protected]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  api:
+    networks: [protected]
+    # Remove published API ports and edge network membership.
+
+  reverse-proxy:
+    networks: [edge]
+    # Retain existing public TLS ports.
+
+networks:
+  edge: {}
+  protected:
+    internal: true
+```
+
+The planned non-root image supplies its entrypoint and default config path. M6 must verify that no command override is required. Compose service names provide DNS; localhost is not the backend.
+
+Keep necessary database networks private. An internal network can affect backend outbound dependencies; assess these explicitly. Do not attach the public proxy to protected, publish the API port or configure a direct-backend fallback. Docker networks are not per-container authorization: limit protected network membership to trusted services. Host administrators remain trusted.
+
+### 3. Change the existing API route
+
+Example for an existing Caddy site (replace only the API handler):
+
+```caddyfile
+handle /api/* {
+    reverse_proxy firewizz:8080
+}
+```
+
+Preserve the path and query; include any exact /api route if your application uses it. Keep existing TLS, non-API routes and authentication. Do not strip the path unless the policy and backend intentionally use that representation. Configure trusted forwarding metadata consistently with the runtime contract. For Nginx or Traefik, likewise change the existing API upstream to firewizz:8080.
+
+### 4. Validate and start (after M6)
+
+- Set FIREWIZZ_IMAGE in the Compose environment to a verified release.
+- Run `docker compose config --quiet`.
+- Run the documented offline policy check with the same mounted files (exact invocation is pending M2/M6).
+- Run `docker compose up -d` and inspect `docker compose logs firewizz`.
+- Verify readiness using the release's documented check; container running status alone is not readiness.
+- Send known valid and invalid requests via the existing TLS endpoint; verify denied requests never reach the backend. Verify application authorization and absence of direct backend exposure.
+
+### Policy updates
+
+Validate offline, replace the trusted policy file and run `docker compose up -d --force-recreate firewizz` to pick up replaced bind mounts. Check the active policy digest and repeat smoke tests. Roll back by restoring the previous validated policy and verified image and recreating. Never bypass the firewall on failure. A single instance may briefly interrupt availability.
+
+## Local development without an existing proxy
+
+For local tests only, publish Firewizz on a loopback-bound port (for example 127.0.0.1:8080:8080), keeping the API unpublished. Do not expose plaintext HTTP publicly; production requires a TLS terminator.
+
+## Release requirements
+
+M6 verifies the non-root image, working example policy/config, exact CLI and image reference, resource settings, Compose example, readiness, rollback, and allowed/denied/outage smoke tests. Keep the primary integration to one new service, two read-only files, private backend networking and one existing routing change.
