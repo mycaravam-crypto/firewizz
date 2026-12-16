@@ -170,15 +170,18 @@ struct Running {
 
 impl Running {
     async fn start(upstream: SocketAddr, mode: Mode, limits: Limits) -> Self {
+        Self::start_with(Arc::new(FixturePolicy::new()), upstream, mode, limits).await
+    }
+
+    async fn start_with(
+        policy: Arc<dyn RequestPolicy>,
+        upstream: SocketAddr,
+        mode: Mode,
+        limits: Limits,
+    ) -> Self {
         let capture = Capture::default();
         let upstream = Upstream::parse(&format!("http://{upstream}")).unwrap();
-        let (mut proxy, worker) = Proxy::new(
-            upstream,
-            Arc::new(FixturePolicy::new()),
-            mode,
-            capture.clone(),
-        )
-        .unwrap();
+        let (mut proxy, worker) = Proxy::new(upstream, policy, mode, capture.clone()).unwrap();
         proxy.limits = limits;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -532,4 +535,137 @@ async fn shutdown_aborts_incomplete_requests_at_drain_deadline() {
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(backend.accepted(), 0);
     assert!(events.iter().any(|e| e["kind"] == "shutdown"));
+}
+
+/// The real compiled example policy, not the test fixture.
+fn compiled_example() -> Arc<dyn RequestPolicy> {
+    let spec = include_bytes!("../examples/openapi.yaml");
+    Arc::new(crate::enforcement::CompiledPolicy::new(
+        crate::policy::Policy::compile(spec).unwrap(),
+        [0xcd; 32],
+    ))
+}
+
+fn item_post(body: &str) -> Vec<u8> {
+    format!(
+        "POST /api/items HTTP/1.1\r\nHost: public.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+#[tokio::test]
+async fn compiled_policy_forwards_only_conforming_requests() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+    )
+    .await;
+    let allowed = exchange(
+        proxy.address,
+        b"GET /api/items/7?verbose=true HTTP/1.1\r\nHost: public.test\r\nX-Tenant: alpha\r\n\r\n",
+    )
+    .await;
+    assert_status(&allowed, 200);
+    let created = exchange(proxy.address, &item_post(r#"{"name":"pen","quantity":2}"#)).await;
+    assert_status(&created, 200);
+    assert_eq!(backend.accepted(), 2);
+    for (request, status) in [
+        (
+            b"GET /api/items/7 HTTP/1.1\r\nHost: public.test\r\n\r\n".to_vec(),
+            400,
+        ),
+        (
+            b"GET /api/items/0?verbose=true HTTP/1.1\r\nHost: public.test\r\nX-Tenant: alpha\r\n\r\n"
+                .to_vec(),
+            400,
+        ),
+        (
+            b"GET /api/items/7?debug=1 HTTP/1.1\r\nHost: public.test\r\nX-Tenant: alpha\r\n\r\n"
+                .to_vec(),
+            400,
+        ),
+        (
+            b"PUT /api/items/7 HTTP/1.1\r\nHost: public.test\r\n\r\n".to_vec(),
+            404,
+        ),
+        (
+            b"GET /items/7 HTTP/1.1\r\nHost: public.test\r\n\r\n".to_vec(),
+            404,
+        ),
+        (item_post(r#"{"name":"pen","quantity":0}"#), 400),
+        (item_post(r#"{"name":"pen","quantity":1,"extra":true}"#), 400),
+        (item_post(r#"{"name":"a","name":"b","quantity":1}"#), 400),
+        (
+            b"POST /api/items HTTP/1.1\r\nHost: public.test\r\nContent-Length: 0\r\n\r\n"
+                .to_vec(),
+            400,
+        ),
+    ] {
+        let response = exchange(proxy.address, &request).await;
+        assert_status(&response, status);
+    }
+    let events = proxy.stop().await;
+    // Denials never open an upstream connection.
+    assert_eq!(backend.accepted(), 2);
+    let digest = "cd".repeat(32);
+    assert!(events.iter().all(|e| e["policy_digest"] == digest.as_str()));
+    let reasons: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "request")
+        .map(|e| (e["operation"].clone(), e["reason"].clone()))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("/api/items/{id}", "allowed"),
+            ("/api/items", "allowed"),
+            ("/api/items/{id}", "invalid_parameter"),
+            ("/api/items/{id}", "invalid_parameter"),
+            ("/api/items/{id}", "invalid_parameter"),
+            ("unmatched", "method_not_allowed"),
+            ("unmatched", "unknown_route"),
+            ("/api/items", "body_schema_violation"),
+            ("/api/items", "body_schema_violation"),
+            ("/api/items", "invalid_json"),
+            ("/api/items", "invalid_request"),
+        ]
+        .map(|(operation, reason)| (json!(operation), json!(reason)))
+    );
+}
+
+#[tokio::test]
+async fn compiled_policy_observe_mode_forwards_only_schema_violations() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        compiled_example(),
+        backend.address,
+        Mode::Observe,
+        Limits::default(),
+    )
+    .await;
+    let observed = exchange(proxy.address, &item_post(r#"{"name":"pen","quantity":0}"#)).await;
+    assert_status(&observed, 200);
+    assert_eq!(backend.accepted(), 1);
+    for request in [
+        item_post(r#"{"name":"a","name":"b","quantity":1}"#),
+        item_post("{"),
+        b"GET /api/items/7 HTTP/1.1\r\nHost: public.test\r\n\r\n".to_vec(),
+    ] {
+        assert_status(&exchange(proxy.address, &request).await, 400);
+    }
+    let events = proxy.stop().await;
+    assert_eq!(backend.accepted(), 1);
+    let decisions: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "request")
+        .map(|e| e["decision"].clone())
+        .collect();
+    assert_eq!(
+        decisions,
+        ["would_block", "block", "block", "block"].map(|d| json!(d))
+    );
 }
