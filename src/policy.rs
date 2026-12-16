@@ -3,13 +3,16 @@ use crate::gate::{self, ApiMethod};
 use crate::input::{self, InputError};
 use crate::parameters::Parameters;
 use crate::route::{Route, compile_routes, match_route};
-use crate::schema::{CompileError, Compiler, Schema, child, keys, object, string};
+use crate::schema::{Compiler, Schema, child, keys, object, string};
 use http::{HeaderMap, Method, header::CONTENT_TYPE};
 use serde_json::Value;
+use std::fmt;
 
-pub use crate::schema::CompileError as PolicyError;
+pub use crate::schema::CompileError;
 
 const MAX_OPERATIONS: usize = 512;
+/// Errors kept for the report; any beyond this are only counted.
+pub const MAX_REPORTED_ERRORS: usize = 100;
 const METHODS: &[&str] = &["get", "head", "post", "put", "patch", "delete", "options"];
 
 pub struct Operation {
@@ -64,6 +67,64 @@ pub enum Decision<'a> {
     },
 }
 
+/// Every error found in a rejected policy, ordered by path and then by
+/// method, so the report is deterministic. Structural errors stop compilation
+/// at once; path items and operations compile independently, so one run lists
+/// all of their errors up to a fixed bound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyError {
+    errors: Vec<CompileError>,
+    omitted: usize,
+}
+
+impl PolicyError {
+    fn push(&mut self, error: CompileError) {
+        if self.errors.len() < MAX_REPORTED_ERRORS {
+            self.errors.push(error);
+        } else {
+            self.omitted += 1;
+        }
+    }
+
+    /// The reported errors: at least one, at most [`MAX_REPORTED_ERRORS`].
+    pub fn errors(&self) -> &[CompileError] {
+        &self.errors
+    }
+
+    /// Errors found beyond [`MAX_REPORTED_ERRORS`] and not reported.
+    pub fn omitted(&self) -> usize {
+        self.omitted
+    }
+
+    fn total(&self) -> usize {
+        self.errors.len() + self.omitted
+    }
+}
+
+impl From<CompileError> for PolicyError {
+    fn from(error: CompileError) -> Self {
+        Self {
+            errors: vec![error],
+            omitted: 0,
+        }
+    }
+}
+
+/// One line: the first error, and how many more were found.
+impl fmt::Display for PolicyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.errors.first() {
+            Some(first) if self.total() > 1 => {
+                write!(f, "{first} (and {} more errors)", self.total() - 1)
+            }
+            Some(first) => write!(f, "{first}"),
+            None => f.write_str("invalid policy"),
+        }
+    }
+}
+
+impl std::error::Error for PolicyError {}
+
 pub struct Policy {
     routes: Vec<Route>,
     operations: Vec<Vec<Operation>>,
@@ -79,6 +140,27 @@ impl Policy {
     }
 
     fn compile_document(document: &Value) -> Result<Self, PolicyError> {
+        let mut errors = PolicyError {
+            errors: Vec::new(),
+            omitted: 0,
+        };
+        match Self::compile_collecting(document, &mut errors) {
+            Ok(policy) if errors.errors.is_empty() => Ok(policy),
+            Ok(_) => Err(errors),
+            // A structural error ends the report after what was found so far.
+            Err(error) => {
+                errors.push(error);
+                Err(errors)
+            }
+        }
+    }
+
+    /// Returns early only on structural errors; per-path and per-operation
+    /// errors go to `errors`, and the result is then discarded by the caller.
+    fn compile_collecting(
+        document: &Value,
+        errors: &mut PolicyError,
+    ) -> Result<Self, CompileError> {
         let root = object(document, "")?;
         keys(
             root,
@@ -150,11 +232,17 @@ impl Policy {
         }
         for ((path, item), template) in paths.iter().zip(&templates) {
             let pointer = child("/paths", path);
-            let item = object(item, &pointer)?;
-            let mut allowed = METHODS.to_vec();
-            allowed.extend(["parameters", "summary", "description"]);
-            keys(item, &allowed, &pointer)?;
+            let item = match path_item(item, &pointer) {
+                Ok(item) => item,
+                Err(error) => {
+                    errors.push(error);
+                    // Keep operations aligned with routes.
+                    operations.push(Vec::new());
+                    continue;
+                }
+            };
             let mut entries = Vec::new();
+            let mut failed = false;
             for method in METHODS {
                 let Some(operation) = item.get(*method) else {
                     continue;
@@ -163,86 +251,32 @@ impl Policy {
                 if count > MAX_OPERATIONS {
                     return Err(CompileError::new("/paths", "operation limit"));
                 }
-                let location = child(&pointer, method);
-                let operation = object(operation, &location)?;
-                keys(
-                    operation,
-                    &[
-                        "tags",
-                        "summary",
-                        "description",
-                        "externalDocs",
-                        "operationId",
-                        "parameters",
-                        "requestBody",
-                        "responses",
-                        "deprecated",
-                        "security",
-                    ],
-                    &location,
-                )?;
-                if let Some(security) = operation.get("security") {
-                    declares_security = true;
-                    check_security(security, document, &child(&location, "security"))?;
-                }
-                let responses = operation
-                    .get("responses")
-                    .and_then(Value::as_object)
-                    .filter(|responses| !responses.is_empty())
-                    .ok_or_else(|| CompileError::new(&location, "nonempty responses required"))?;
-                // Response schemas are outside this request-only policy.
-                for (status, response) in responses {
-                    if status != "default"
-                        && !(status.len() == 3 && status.bytes().all(|byte| byte.is_ascii_digit()))
-                    {
-                        return Err(CompileError::new(
-                            &child(&location, "responses"),
-                            "unsupported response status",
-                        ));
-                    }
-                    object(response, &child(&location, "responses"))?;
-                }
-                let path_params = child(&pointer, "parameters");
-                let op_params = child(&location, "parameters");
-                let parameters = Parameters::compile(
+                let compiled = compile_operation(
                     &mut compiler,
-                    template,
-                    [
-                        (&path_params, item.get("parameters")),
-                        (&op_params, operation.get("parameters")),
-                    ],
-                )?;
-                let body = if let Some(body) = operation.get("requestBody") {
-                    if !matches!(*method, "post" | "put" | "patch") {
-                        return Err(CompileError::new(
-                            &location,
-                            "request body unsupported for this method",
-                        ));
+                    document,
+                    OperationSource {
+                        item,
+                        pointer: &pointer,
+                        method,
+                        operation,
+                        template,
+                    },
+                    &mut declares_security,
+                    &mut narrows_media_types,
+                );
+                match compiled {
+                    Ok(operation) => entries.push(operation),
+                    // The schema budget is shared by the whole document; once
+                    // spent, every later schema would fail the same way.
+                    Err(error) if compiler.exhausted() => return Err(error),
+                    Err(error) => {
+                        failed = true;
+                        errors.push(error);
                     }
-                    Some(compile_body(
-                        &mut compiler,
-                        body,
-                        &child(&location, "requestBody"),
-                        &mut narrows_media_types,
-                    )?)
-                } else {
-                    None
-                };
-                let method = Method::from_bytes(method.to_ascii_uppercase().as_bytes())
-                    .map_err(|_| CompileError::new(&location, "invalid method"))?;
-                let gate = ApiMethod::parse(&method)
-                    .and_then(|api| gate::Operation::new(api, template).ok())
-                    .ok_or_else(|| CompileError::new(&location, "invalid operation"))?;
-                entries.push(Operation {
-                    method,
-                    template: template.clone(),
-                    parameters,
-                    body,
-                    gate,
-                });
+                }
             }
-            if entries.is_empty() {
-                return Err(CompileError::new(
+            if entries.is_empty() && !failed {
+                errors.push(CompileError::new(
                     &pointer,
                     "route has no supported operations",
                 ));
@@ -336,6 +370,119 @@ impl Policy {
         }
         Decision::Allow(operation)
     }
+}
+
+fn path_item<'a>(
+    item: &'a Value,
+    pointer: &str,
+) -> Result<&'a serde_json::Map<String, Value>, CompileError> {
+    let item = object(item, pointer)?;
+    let mut allowed = METHODS.to_vec();
+    allowed.extend(["parameters", "summary", "description"]);
+    keys(item, &allowed, pointer)?;
+    Ok(item)
+}
+
+struct OperationSource<'a> {
+    item: &'a serde_json::Map<String, Value>,
+    /// Pointer to the path item.
+    pointer: &'a str,
+    method: &'static str,
+    operation: &'a Value,
+    template: &'a str,
+}
+
+fn compile_operation(
+    compiler: &mut Compiler<'_>,
+    document: &Value,
+    source: OperationSource<'_>,
+    declares_security: &mut bool,
+    narrows_media_types: &mut bool,
+) -> Result<Operation, CompileError> {
+    let OperationSource {
+        item,
+        pointer,
+        method,
+        operation,
+        template,
+    } = source;
+    let location = child(pointer, method);
+    let operation = object(operation, &location)?;
+    keys(
+        operation,
+        &[
+            "tags",
+            "summary",
+            "description",
+            "externalDocs",
+            "operationId",
+            "parameters",
+            "requestBody",
+            "responses",
+            "deprecated",
+            "security",
+        ],
+        &location,
+    )?;
+    if let Some(security) = operation.get("security") {
+        *declares_security = true;
+        check_security(security, document, &child(&location, "security"))?;
+    }
+    let responses = operation
+        .get("responses")
+        .and_then(Value::as_object)
+        .filter(|responses| !responses.is_empty())
+        .ok_or_else(|| CompileError::new(&location, "nonempty responses required"))?;
+    // Response schemas are outside this request-only policy.
+    for (status, response) in responses {
+        if status != "default"
+            && !(status.len() == 3 && status.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            return Err(CompileError::new(
+                &child(&location, "responses"),
+                "unsupported response status",
+            ));
+        }
+        object(response, &child(&location, "responses"))?;
+    }
+    let path_params = child(pointer, "parameters");
+    let op_params = child(&location, "parameters");
+    let parameters = Parameters::compile(
+        compiler,
+        template,
+        [
+            (&path_params, item.get("parameters")),
+            (&op_params, operation.get("parameters")),
+        ],
+    )?;
+    let body = if let Some(body) = operation.get("requestBody") {
+        if !matches!(method, "post" | "put" | "patch") {
+            return Err(CompileError::new(
+                &location,
+                "request body unsupported for this method",
+            ));
+        }
+        Some(compile_body(
+            compiler,
+            body,
+            &child(&location, "requestBody"),
+            narrows_media_types,
+        )?)
+    } else {
+        None
+    };
+    let method = Method::from_bytes(method.to_ascii_uppercase().as_bytes())
+        .map_err(|_| CompileError::new(&location, "invalid method"))?;
+    let gate = ApiMethod::parse(&method)
+        .and_then(|api| gate::Operation::new(api, template).ok())
+        .ok_or_else(|| CompileError::new(&location, "invalid operation"))?;
+    Ok(Operation {
+        method,
+        template: template.to_owned(),
+        parameters,
+        body,
+        gate,
+    })
 }
 
 fn server_prefix(value: Option<&Value>) -> Result<String, CompileError> {

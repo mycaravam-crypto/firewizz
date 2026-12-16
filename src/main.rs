@@ -1,4 +1,4 @@
-use firewizz::config::{CheckedPolicy, DEFAULT_CONFIG, Mode};
+use firewizz::config::{CheckError, CheckedPolicy, DEFAULT_CONFIG, Mode};
 use firewizz::enforcement::CompiledPolicy;
 use firewizz::proxy::{Proxy, Upstream};
 use firewizz::reload;
@@ -30,9 +30,26 @@ fn usage_error() -> ExitCode {
     ExitCode::from(USAGE_ERROR)
 }
 
+/// One line per policy error, so a single check lists all the work.
+fn report(error: &CheckError) {
+    let CheckError::InvalidPolicy(policy) = error else {
+        eprintln!("error: {error}");
+        return;
+    };
+    for error in policy.errors() {
+        eprintln!("error: invalid policy: {error}");
+    }
+    if policy.omitted() > 0 {
+        eprintln!(
+            "error: invalid policy: {} more errors omitted",
+            policy.omitted()
+        );
+    }
+}
+
 fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
     let checked = CheckedPolicy::load(path).map_err(|error| {
-        eprintln!("error: {error}");
+        report(&error);
         ExitCode::from(INVALID_POLICY)
     })?;
     if checked.policy().declares_security() {
