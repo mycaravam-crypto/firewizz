@@ -21,7 +21,8 @@ pub enum ReloadRejection {
     PolicyUnreadable,
     InvalidConfig,
     InvalidPolicy,
-    /// Listener, upstream or mode changed; those apply only at startup.
+    /// Listener, upstream, mode or trusted_proxy changed; those apply only
+    /// at startup.
     RestartRequired,
     /// The reload task itself failed; nothing was compiled or activated.
     ReloadFailure,
@@ -49,9 +50,9 @@ impl fmt::Display for ReloadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Check(error) => error.fmt(f),
-            Self::RestartRequired => {
-                f.write_str("listen, upstream or mode changed; restart to apply them")
-            }
+            Self::RestartRequired => f.write_str(
+                "listen, upstream, mode or trusted_proxy changed; restart to apply them",
+            ),
         }
     }
 }
@@ -210,6 +211,7 @@ mod tests {
             CONFIG.replace("127.0.0.1:8080", "127.0.0.1:8081"),
             CONFIG.replace("http://api:8080", "http://other:8080"),
             format!("{CONFIG}mode = \"observe\"\n"),
+            format!("{CONFIG}trusted_proxy = \"truncated\"\n"),
         ] {
             fs::write(files.config(), changed).unwrap();
             assert_eq!(files.reason(&running), ReloadRejection::RestartRequired);

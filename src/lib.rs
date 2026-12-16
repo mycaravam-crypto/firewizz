@@ -3,6 +3,7 @@
 pub mod config;
 pub mod enforcement;
 pub mod event;
+pub mod forwarding;
 pub mod gate;
 mod head;
 mod input;
