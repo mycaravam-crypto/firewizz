@@ -101,7 +101,7 @@ Press Ctrl-C (or send SIGTERM). Firewizz stops accepting connections, drains in-
 
 ## Next steps
 
-- Adapt your API's OpenAPI document to the [strict policy profile](POLICY.md). Objects need `additionalProperties: false`, strings need `maxLength`, integers need `minimum` and `maximum`, and headers your clients send (other than standard ones like `Authorization` or `Accept`) must be declared.
+- Adapt your API's OpenAPI document to the [strict policy profile](POLICY.md). Objects need `additionalProperties: false`; strings, arrays and numbers need explicit bounds unless a supported format or enum bounds them; and application headers your clients send must be declared (standard and browser metadata headers such as `Authorization`, `Accept` or `Origin` are exempt). [Integrating an existing API](INTEGRATION.md) walks through this for a generated spec.
 - To try a policy against real traffic without blocking schema violations, set `mode = "observe"`. Only body schema violations are then forwarded (logged as `would_block`); everything else still blocks.
 - Deploy behind your existing TLS terminator with [Docker Compose](DOCKER-COMPOSE.md), and keep the backend reachable only through Firewizz.
 

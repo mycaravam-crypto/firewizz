@@ -73,6 +73,7 @@ Help, version, check success and serve events go to stdout; errors and configura
 - [Engineering plan and scope](PLAN.md)
 - [Architecture and runtime contract](docs/ARCHITECTURE.md)
 - [Strict OpenAPI policy and offline check](docs/POLICY.md)
+- [Integrating an existing API](docs/INTEGRATION.md)
 - [Docker Compose integration (planned)](docs/DOCKER-COMPOSE.md)
 - [Security boundaries and threat model](docs/SECURITY.md)
 - [Verification and release criteria](docs/TESTING.md)

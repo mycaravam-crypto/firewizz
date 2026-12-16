@@ -6,6 +6,12 @@ const MAX_SCHEMAS: usize = 4096;
 const MAX_SCHEMA_DEPTH: usize = 16;
 const MAX_REF_DEPTH: usize = 8;
 const MAX_INTEGER: i64 = 9_007_199_254_740_991;
+// Fixed ASCII patterns owned by Firewizz for formats the Draft 4 validator
+// does not enforce (uuid) or enforces with different semantics (time
+// requires an offset in RFC 3339; .NET TimeOnly and browsers send none).
+const UUID_PATTERN: &str =
+    "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$";
+const TIME_PATTERN: &str = "^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompileError {
@@ -74,6 +80,7 @@ pub(crate) fn string<'a>(
 pub(crate) enum Kind {
     String,
     Integer,
+    Number,
     Boolean,
     Object,
     Array,
@@ -171,19 +178,27 @@ impl<'a> Compiler<'a> {
         let kind = match string(source, "type", pointer)? {
             "string" => Kind::String,
             "integer" => Kind::Integer,
+            "number" => Kind::Number,
             "boolean" => Kind::Boolean,
             "object" => Kind::Object,
             "array" => Kind::Array,
             _ => return Err(CompileError::new(pointer, "unsupported schema type")),
         };
         let specific: &[&str] = match kind {
-            Kind::String => &["minLength", "maxLength"],
+            Kind::String => &["minLength", "maxLength", "format"],
             Kind::Integer => &[
                 "minimum",
                 "maximum",
                 "exclusiveMinimum",
                 "exclusiveMaximum",
                 "multipleOf",
+                "format",
+            ],
+            Kind::Number => &[
+                "minimum",
+                "maximum",
+                "exclusiveMinimum",
+                "exclusiveMaximum",
                 "format",
             ],
             Kind::Boolean => &[],
@@ -199,6 +214,7 @@ impl<'a> Compiler<'a> {
         let common = [
             "type",
             "enum",
+            "nullable",
             "description",
             "title",
             "example",
@@ -216,6 +232,16 @@ impl<'a> Compiler<'a> {
         let mut output = source.clone();
         for annotation in ["description", "title", "example", "default", "deprecated"] {
             output.remove(annotation);
+        }
+        match output.remove("nullable") {
+            None | Some(Value::Bool(false)) => {}
+            Some(Value::Bool(true)) if !source.contains_key("enum") => {
+                output.insert(
+                    "type".into(),
+                    Value::from([source["type"].clone(), "null".into()]),
+                );
+            }
+            Some(_) => return Err(CompileError::new(pointer, "unsupported nullable")),
         }
         if let Some(values) = source.get("enum") {
             let values = values
@@ -238,8 +264,9 @@ impl<'a> Compiler<'a> {
             }
         }
         match kind {
-            Kind::String => bounds(source, "minLength", "maxLength", 65_536, pointer)?,
+            Kind::String => string_constraints(source, &mut output, pointer)?,
             Kind::Integer => integer_bounds(source, &mut output, pointer)?,
+            Kind::Number => number_bounds(source, &mut output, pointer)?,
             Kind::Boolean => {}
             Kind::Array => {
                 bounds(source, "minItems", "maxItems", 1024, pointer)?;
@@ -330,6 +357,35 @@ fn bounds(
     Ok(())
 }
 
+/// Strings need an explicit maxLength unless a supported format bounds them.
+fn string_constraints(
+    source: &Map<String, Value>,
+    output: &mut Map<String, Value>,
+    pointer: &str,
+) -> Result<(), CompileError> {
+    let Some(format) = source.get("format") else {
+        return bounds(source, "minLength", "maxLength", 65_536, pointer);
+    };
+    match format.as_str() {
+        // Enforced by the validator as RFC 3339 full-date.
+        Some("date") => {}
+        Some("uuid") => {
+            output.insert("pattern".into(), UUID_PATTERN.into());
+        }
+        Some("time") => {
+            output.insert("pattern".into(), TIME_PATTERN.into());
+        }
+        _ => return Err(CompileError::new(pointer, "unsupported string format")),
+    }
+    if format.as_str() != Some("date") {
+        output.remove("format");
+    }
+    if source.contains_key("minLength") || source.contains_key("maxLength") {
+        bounds(source, "minLength", "maxLength", 65_536, pointer)?;
+    }
+    Ok(())
+}
+
 fn integer_bounds(
     source: &Map<String, Value>,
     output: &mut Map<String, Value>,
@@ -337,9 +393,38 @@ fn integer_bounds(
 ) -> Result<(), CompileError> {
     let lower = source.get("minimum").and_then(Value::as_i64);
     let upper = source.get("maximum").and_then(Value::as_i64);
-    let (min, max) = lower.zip(upper).ok_or_else(|| {
-        CompileError::new(pointer, "explicit integer minimum and maximum required")
-    })?;
+    // A scalar enum is its own bound; its values were checked as integers.
+    let enum_range = || {
+        let values = source
+            .get("enum")?
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_i64);
+        values.clone().min().zip(values.max())
+    };
+    // int32 bounds the value as tightly as the backend type does (#24).
+    let int32_range = || {
+        (source.get("format").and_then(Value::as_str) == Some("int32")).then(|| {
+            let range = (i64::from(i32::MIN), i64::from(i32::MAX));
+            output.insert("minimum".into(), range.0.into());
+            output.insert("maximum".into(), range.1.into());
+            range
+        })
+    };
+    let (min, max) = match (lower, upper) {
+        (Some(min), Some(max)) => (min, max),
+        (None, None) if !source.contains_key("minimum") && !source.contains_key("maximum") => {
+            enum_range().or_else(int32_range).ok_or_else(|| {
+                CompileError::new(pointer, "explicit integer minimum and maximum required")
+            })?
+        }
+        _ => {
+            return Err(CompileError::new(
+                pointer,
+                "explicit integer minimum and maximum required",
+            ));
+        }
+    };
     if min > max || min < -MAX_INTEGER || max > MAX_INTEGER {
         return Err(CompileError::new(pointer, "invalid integer bounds"));
     }
@@ -372,6 +457,37 @@ fn integer_bounds(
     Ok(())
 }
 
+fn number_bounds(
+    source: &Map<String, Value>,
+    output: &mut Map<String, Value>,
+    pointer: &str,
+) -> Result<(), CompileError> {
+    let lower = source.get("minimum").and_then(Value::as_f64);
+    let upper = source.get("maximum").and_then(Value::as_f64);
+    if !lower.zip(upper).is_some_and(|(min, max)| min <= max) {
+        return Err(CompileError::new(
+            pointer,
+            "explicit number minimum and maximum required",
+        ));
+    }
+    for keyword in ["exclusiveMinimum", "exclusiveMaximum"] {
+        if source.get(keyword).is_some_and(|value| !value.is_boolean()) {
+            return Err(CompileError::new(
+                pointer,
+                "exclusive bound must be boolean",
+            ));
+        }
+    }
+    if let Some(format) = source.get("format") {
+        if format.as_str() != Some("double") {
+            return Err(CompileError::new(pointer, "unsupported format or range"));
+        }
+        // JSON numbers are parsed as IEEE-754 doubles; the bounds enforce the rest.
+        output.remove("format");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,11 +515,23 @@ mod tests {
             json!({"type":"string","maxLength":5,"maxLenght":3}),
             json!({"type":"string","maxLength":5,"pattern":"a"}),
             json!({"type":"string","maxLength":5,"format":"email"}),
-            json!({"type":"string","maxLength":5,"nullable":true}),
+            json!({"type":"string","format":"date-time"}),
+            json!({"type":"string","format":"uuid","pattern":"^a$"}),
+            json!({"type":"string","maxLength":5,"nullable":"yes"}),
+            json!({"type":"string","maxLength":5,"enum":["a"],"nullable":true}),
             json!({"type":"object","properties":{}}),
             json!({"type":"object","properties":{},"additionalProperties":true}),
             json!({"type":"array","maxItems":2}),
-            json!({"type":"number","minimum":0,"maximum":2}),
+            json!({"type":"number","minimum":0}),
+            json!({"type":"number","minimum":2,"maximum":1}),
+            json!({"type":"number","minimum":0,"maximum":2,"multipleOf":0.5}),
+            json!({"type":"number","minimum":0,"maximum":2,"enum":[1]}),
+            json!({"type":"number","minimum":0,"maximum":2,"format":"float"}),
+            json!({"type":"integer","format":"int64"}),
+            json!({"type":"integer"}),
+            json!({"type":"integer","enum":[1,2],"minimum":0}),
+            json!({"type":"integer","enum":[0,4_294_967_296_i64],"format":"int32"}),
+            json!({"type":"integer","enum":[9_007_199_254_740_992_i64]}),
             json!({"type":"integer","minimum":0,"maximum":4,"exclusiveMaximum":4}),
             json!({"type":"boolean","enum":[true,true]}),
         ] {
@@ -412,6 +540,80 @@ mod tests {
                 "{schema}"
             );
         }
+    }
+
+    #[test]
+    fn framework_generated_constructs_are_enforced() {
+        let doc = json!({});
+        let compile = |schema| Compiler::new(&doc).compile(&schema, "/schema").unwrap();
+        let uuid = compile(json!({"type":"string","format":"uuid","nullable":true}));
+        for value in [
+            json!("3fa85f64-5717-4562-b3fc-2c963f66afa6"),
+            json!("3FA85F64-5717-4562-B3FC-2C963F66AFA6"),
+            json!(null),
+        ] {
+            assert!(uuid.valid(&value), "{value}");
+        }
+        for value in [
+            "nope",
+            "3fa85f6457174562b3fc2c963f66afa6",
+            "{3fa85f64-5717-4562-b3fc-2c963f66afa6}",
+            "3fa85f64-5717-4562-b3fc-2c963f66afa6\n",
+            "",
+        ] {
+            assert!(!uuid.valid(&json!(value)), "{value}");
+        }
+        assert!(uuid.scalar("3fa85f64-5717-4562-b3fc-2c963f66afa6"));
+        assert!(!uuid.scalar("null"));
+        let date = compile(json!({"type":"string","format":"date"}));
+        assert!(date.scalar("2026-02-28"));
+        for value in [
+            "2026-02-30",
+            "2026-1-6",
+            "16.12.2026",
+            "2026-12-16T00:00:00",
+        ] {
+            assert!(!date.scalar(value), "{value}");
+        }
+        assert!(!date.valid(&json!(null)));
+        let time = compile(json!({"type":"string","format":"time"}));
+        for value in ["00:00:00", "08:30:00", "23:59:59"] {
+            assert!(time.scalar(value), "{value}");
+        }
+        for value in [
+            "24:00:00",
+            "8:30:00",
+            "08:30",
+            "08:30:00Z",
+            "08:30:00.5",
+            "08:30:60",
+        ] {
+            assert!(!time.scalar(value), "{value}");
+        }
+        let status = compile(json!({"type":"integer","format":"int32","enum":[0,1,2]}));
+        assert!(status.valid(&json!(2)));
+        for value in [json!(3), json!(1.0), json!("1"), json!(null)] {
+            assert!(!status.valid(&value), "{value}");
+        }
+        let hours = compile(
+            json!({"type":"number","format":"double","minimum":0,"maximum":60,"exclusiveMinimum":true,"nullable":true}),
+        );
+        for value in [json!(37.5), json!(60), json!(0.25), json!(null)] {
+            assert!(hours.valid(&value), "{value}");
+        }
+        for value in [json!(0), json!(60.5), json!(-1), json!("37.5")] {
+            assert!(!hours.valid(&value), "{value}");
+        }
+        let minutes = compile(json!({"type":"integer","format":"int32"}));
+        assert!(minutes.valid(&json!(2_147_483_647)) && minutes.valid(&json!(-2_147_483_648_i64)));
+        assert!(!minutes.valid(&json!(2_147_483_648_i64)) && !minutes.scalar("-2147483649"));
+        let count = compile(json!({"type":"integer","minimum":0,"maximum":9}));
+        assert!(!count.valid(&json!(1.0)));
+        let names = compile(
+            json!({"type":"array","maxItems":2,"nullable":true,"items":{"type":"string","maxLength":3}}),
+        );
+        assert!(names.valid(&json!(null)) && names.valid(&json!(["a"])));
+        assert!(!names.valid(&json!([null])));
     }
 
     #[test]

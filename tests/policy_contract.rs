@@ -129,13 +129,15 @@ fn body_validation_distinguishes_invalid_json_from_schema_violations() {
         r#"{"name":"a","quantity":1,"tags":["a","b","c","d","e"]}"#,
         r#"{"name":"a","quantity":1,"tags":[null]}"#,
         r#"null"#,
+        // Doubles parse as JSON (#24), but Draft 4 integer rejects every one.
+        r#"{"name":"a","quantity":1.0}"#,
+        r#"{"name":"a","quantity":1e0}"#,
     ] {
         expect_denied(validate(body.as_bytes()), Reason::BodySchemaViolation);
     }
     for body in [
         r#"{"name":"a","quantity":1,"quantity":2}"#,
-        r#"{"name":"a","quantity":1.0}"#,
-        r#"{"name":"a","quantity":1e0}"#,
+        r#"{"name":"a","quantity":1e400}"#,
         r#"{"name":"a","quantity":9007199254740992}"#,
         r#"{"name":"a","quantity":1} {}"#,
         r#"{"name": "#,
@@ -215,6 +217,11 @@ fn policy_rejects_unsupported_and_ambiguous_contracts_at_startup() {
     changed["paths"]["/items"]["post"]["requestBody"]["content"]["text/plain"] = json!({});
     cases.push(changed);
     let mut changed = spec.clone();
+    let content = &mut changed["paths"]["/items"]["post"]["requestBody"]["content"];
+    content["text/json"] = content["application/json"].take();
+    content.as_object_mut().unwrap().remove("application/json");
+    cases.push(changed);
+    let mut changed = spec.clone();
     changed["paths"]["/items"]["trace"] = json!({"responses":{"200":{"description":"ok"}}});
     cases.push(changed);
     let mut changed = spec.clone();
@@ -260,4 +267,76 @@ fn security_declarations_are_explicitly_backend_owned() {
         "/items",
         Method::POST,
     );
+}
+
+const SWASHBUCKLE: &[u8] = include_bytes!("fixtures/swashbuckle-openapi.json");
+
+#[test]
+fn swashbuckle_generated_contract_compiles_and_is_enforced() {
+    let policy = Policy::compile(SWASHBUCKLE).unwrap();
+    assert!(policy.narrows_media_types());
+    assert!(!Policy::compile(SPEC).unwrap().narrows_media_types());
+    let employee = "/api/employees/3fa85f64-5717-4562-b3fc-2c963f66afa6/contracts";
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", HeaderValue::from_static("application/json"));
+    let post = |path: &str, headers: &HeaderMap, body: &str| {
+        policy.validate(&Method::POST, path, None, headers, body.as_bytes())
+    };
+    for body in [
+        r#"{"validFrom":"2026-12-16","weeklyHours":37.5}"#,
+        r#"{"type":2,"validFrom":"2026-12-16","weeklyHours":40,"dailyStart":"08:00:00","comment":null,"teamIds":["3fa85f64-5717-4562-b3fc-2c963f66afa6"]}"#,
+        r#"{"validFrom":"2026-12-16","weeklyHours":0,"dailyStart":null,"teamIds":null}"#,
+    ] {
+        expect_allowed(
+            post(employee, &headers, body),
+            "/api/employees/{employeeId}/contracts",
+            Method::POST,
+        );
+    }
+    for body in [
+        r#"{"validFrom":"2026-02-30","weeklyHours":37.5}"#,
+        r#"{"validFrom":"2026-12-16","weeklyHours":60.5}"#,
+        r#"{"validFrom":"2026-12-16","weeklyHours":37.5,"type":3}"#,
+        r#"{"validFrom":"2026-12-16","weeklyHours":37.5,"dailyStart":"8:00"}"#,
+        r#"{"validFrom":"2026-12-16","weeklyHours":37.5,"teamIds":["nope"]}"#,
+        r#"{"validFrom":null,"weeklyHours":37.5}"#,
+    ] {
+        expect_denied(post(employee, &headers, body), Reason::BodySchemaViolation);
+    }
+    expect_denied(
+        post(
+            "/api/employees/42/contracts",
+            &headers,
+            r#"{"validFrom":"2026-12-16","weeklyHours":1}"#,
+        ),
+        Reason::InvalidParameter,
+    );
+    for media in ["text/json", "application/problem+json"] {
+        headers.insert("content-type", HeaderValue::from_static(media));
+        expect_denied(
+            post(
+                employee,
+                &headers,
+                r#"{"validFrom":"2026-12-16","weeklyHours":1}"#,
+            ),
+            Reason::InvalidMediaType,
+        );
+    }
+    let board = |query| {
+        policy.validate(
+            &Method::GET,
+            "/api/planning-board",
+            Some(query),
+            &HeaderMap::new(),
+            b"",
+        )
+    };
+    expect_allowed(
+        board("from=2026-12-14&teamId=3fa85f64-5717-4562-b3fc-2c963f66afa6"),
+        "/api/planning-board",
+        Method::GET,
+    );
+    for query in ["from=14.12.2026", "teamId=all", "from=2026-12-14T00%3A00"] {
+        expect_denied(board(query), Reason::InvalidParameter);
+    }
 }

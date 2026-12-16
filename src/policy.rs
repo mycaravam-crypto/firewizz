@@ -66,6 +66,7 @@ pub struct Policy {
     routes: Vec<Route>,
     operations: Vec<Vec<Operation>>,
     declares_security: bool,
+    narrows_media_types: bool,
 }
 
 impl Policy {
@@ -139,6 +140,7 @@ impl Policy {
         let mut compiler = Compiler::new(document);
         let mut operations = Vec::new();
         let mut count = 0;
+        let mut narrows_media_types = false;
         let mut declares_security = root.contains_key("security")
             || document.pointer("/components/securitySchemes").is_some();
         if let Some(security) = root.get("security") {
@@ -219,6 +221,7 @@ impl Policy {
                         &mut compiler,
                         body,
                         &child(&location, "requestBody"),
+                        &mut narrows_media_types,
                     )?)
                 } else {
                     None
@@ -248,6 +251,7 @@ impl Policy {
             routes,
             operations,
             declares_security,
+            narrows_media_types,
         })
     }
 
@@ -257,6 +261,12 @@ impl Policy {
 
     pub fn declares_security(&self) -> bool {
         self.declares_security
+    }
+
+    /// True when a request body also declared JSON media type aliases that
+    /// Firewizz does not admit; only application/json is forwarded.
+    pub fn narrows_media_types(&self) -> bool {
+        self.narrows_media_types
     }
 
     pub fn validate<'a>(
@@ -410,6 +420,7 @@ fn compile_body(
     compiler: &mut Compiler<'_>,
     value: &Value,
     pointer: &str,
+    narrowed: &mut bool,
 ) -> Result<RequestBody, CompileError> {
     let body = object(value, pointer)?;
     keys(body, &["description", "required", "content"], pointer)?;
@@ -421,10 +432,19 @@ fn compile_body(
         .get("content")
         .ok_or_else(|| CompileError::new(pointer, "content required"))?;
     let content = object(content, &child(pointer, "content"))?;
+    // Framework generators (ASP.NET MVC) list JSON aliases next to
+    // application/json; they are compiled out, never admitted (#24).
+    let aliases_only = content.keys().all(|media| {
+        matches!(
+            media.as_str(),
+            "application/json" | "text/json" | "application/*+json"
+        )
+    });
     let media = content
         .get("application/json")
-        .filter(|_| content.len() == 1)
+        .filter(|_| aliases_only)
         .ok_or_else(|| CompileError::new(pointer, "only application/json supported"))?;
+    *narrowed |= content.len() > 1;
     let location = child(&child(pointer, "content"), "application/json");
     let media = object(media, &location)?;
     keys(media, &["schema", "example", "examples"], &location)?;

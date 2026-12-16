@@ -36,6 +36,6 @@ The compiler uses strict, bounded JSON/YAML input, exact request schema keyword 
 
 ## Limitations
 
-Schema validity does not establish safety of arbitrary string contents or user intent. Firewizz does not replace application authorization, secure coding, upstream TLS, volumetric protection or incident monitoring. Initial releases do not validate response bodies. Deploy only the documented API subset and test compatibility before enabling blocking.
+Schema validity does not establish safety of arbitrary string contents or user intent. Browser metadata headers (Origin, Referer, Accept-Language, Sec-Fetch-* and the others listed in [POLICY.md](POLICY.md)) reach the backend unvalidated, as User-Agent does; any backend decision based on them, such as CORS or an Origin-based CSRF check, stays the backend's responsibility ([#24](https://github.com/mycaravam-crypto/firewizz/issues/24)). Fractional JSON numbers are compared after IEEE-754 double rounding, so a value within rounding distance of a `number` bound is judged as the backend's double parser would judge it. Firewizz does not replace application authorization, secure coding, upstream TLS, volumetric protection or incident monitoring. Initial releases do not validate response bodies. Deploy only the documented API subset and test compatibility before enabling blocking.
 
 Report suspected vulnerabilities privately through GitHub private vulnerability reporting (Security tab → Report a vulnerability) for this repository. Do not publish sensitive reproduction details in public issues.

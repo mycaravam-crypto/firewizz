@@ -79,8 +79,13 @@ impl<'de> Visitor<'de> for Seed<'_> {
         self.visit_i64(value)
     }
 
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Value, E> {
-        Err(E::custom("fractional or exponent numbers unsupported"))
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Value, E> {
+        // Fractional and exponent tokens become IEEE-754 doubles, as in the
+        // backends Firewizz fronts. Only `type: number` accepts them; Draft 4
+        // `integer` rejects every double, including 1.0. YAML .inf/.nan fail.
+        serde_json::Number::from_f64(value)
+            .map(Value::Number)
+            .ok_or_else(|| E::custom("non-finite number"))
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<Value, E> {
@@ -210,8 +215,7 @@ mod tests {
             r#"{"a":1,"a":2}"#,
             r#"{"a":{"x":1,"x":2}}"#,
             r#"{"a":1,"\u0061":2}"#,
-            r#"{"a":1.0}"#,
-            r#"{"a":1e2}"#,
+            r#"{"a":1e400}"#,
             r#"{"a":9007199254740992}"#,
             r#"{"a":-9007199254740992}"#,
             r#"{} {}"#,
@@ -222,6 +226,10 @@ mod tests {
                 "{input}"
             );
         }
+        assert_eq!(
+            super::json(br#"{"a":1.0,"b":2.5e-1}"#),
+            Ok(json!({"a":1.0,"b":0.25}))
+        );
         assert!(super::json(&[0xff]).is_err());
         assert!(super::json(b"\xef\xbb\xbf{}").is_err());
         let depth = format!("{}0{}", "[".repeat(34), "]".repeat(34));
@@ -244,6 +252,8 @@ mod tests {
             "a: &x {b: 1}\nc: {<<: *x}",
             "a: !custom 1",
             "---\na: 1\n---\nb: 2",
+            "a: .inf",
+            "a: .nan",
         ] {
             assert!(document(input.as_bytes()).is_err(), "{input}");
         }

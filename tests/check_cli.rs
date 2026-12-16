@@ -92,3 +92,17 @@ fn invalid_config_and_policy_fail_without_success_output() {
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("invalid configuration"));
 }
+
+#[test]
+fn generated_json_policy_warns_about_narrowed_media_types() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("openapi.yaml"),
+        include_bytes!("fixtures/swashbuckle-openapi.json"),
+    )
+    .unwrap();
+    let output = fixture.check();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stdout).starts_with("policy valid: 2 operations;"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("admit only application/json"));
+}

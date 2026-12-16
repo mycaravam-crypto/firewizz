@@ -47,8 +47,9 @@ Digest version 1: SHA-256 of the fixed domain separator "firewizz-policy-v1" fol
 | Parameter values | Nonempty ASCII RFC 3986 unreserved tokens only; integer text must be canonical decimal, boolean text true/false |
 | Application headers | Declared scalar headers only, case-insensitive names, exactly one value; same unreserved token profile |
 | Infrastructure headers | Host, Content-Length, Content-Type, Authorization, Cookie, Accept, Accept-Encoding, User-Agent exempt from application declaration; no duplicates. M3 owns framing and strips untrusted forwarding/hop-by-hop metadata before validation. Backend owns credentials |
+| Browser metadata headers | Accept-Language, Origin, Referer, Cache-Control, Pragma, Priority, DNT, Sec-GPC, Sec-Fetch-Site/Mode/Dest/User, Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform: exempt and passed through unvalidated like User-Agent ([#24](https://github.com/mycaravam-crypto/firewizz/issues/24)); exactly one value each; cannot be declared. Backend owns any use of them (CORS, CSRF checks) |
 | Body | JSON on POST/PUT/PATCH only if declared; absent body allowed only when optional; unexpected body denied |
-| Media type | application/json only, case-insensitive, optional single charset=utf-8; no +json or other parameters |
+| Media type | application/json only, case-insensitive, optional single charset=utf-8; no +json or other parameters. A policy may also list `text/json` and `application/*+json` next to `application/json` (ASP.NET MVC does); they compile out with a `check` warning and are never admitted. Any other media type fails compilation |
 | Components | schemas and securitySchemes only; request schemas may use same-document #/components/schemas/Name references; no siblings, remote/file refs, other ref categories or cycles in expanded request schemas |
 | Responses | Nonempty response map with quoted numeric keys or default. Response contents are not validated; references must still target local schemas |
 | Security declarations | Root/operation requirements refer to declared securitySchemes; informational only, not authentication enforcement. Offline check warns if present |
@@ -62,15 +63,25 @@ The compiler admits only the following keywords with their type-specific constra
 
 | Type | Supported constraints |
 |---|---|
-| string | Required maxLength <= 65,536, optional minLength, scalar enum |
-| integer | Required minimum and maximum, optional boolean exclusiveMinimum/exclusiveMaximum, positive integer multipleOf, scalar enum, optional int32/int64 format |
+| string | Required maxLength <= 65,536, optional minLength, scalar enum. With `format` `uuid`, `date` or `time` the length bounds are optional, because the format bounds the value |
+| integer | Minimum and maximum required unless bounded otherwise: a scalar enum is its own bound and `format: int32` implies the signed 32-bit range. Optional boolean exclusiveMinimum/exclusiveMaximum, positive integer multipleOf, optional int32/int64 format |
+| number | Required finite minimum and maximum, optional boolean exclusiveMinimum/exclusiveMaximum, optional `format: double`; no multipleOf or enum. Request bodies only, not parameters |
 | boolean | Scalar enum |
 | array | Required maxItems <= 1,024 and a single items schema, optional minItems |
 | object | Explicit properties and additionalProperties: false at every nesting level; optional required list, minProperties/maxProperties; at most 256 properties |
+| any | `nullable: true` (OpenAPI 3.0) also admits JSON null; not combined with enum |
 
-All integer values, including those declared int64, are limited to the exact interoperable range -9,007,199,254,740,991 through 9,007,199,254,740,991; int32 bounds must additionally fit the signed 32-bit range. Fractional/exponent JSON number tokens (including 1.0 and 1e0) and type:number are not supported. No coercion or injection. Null is parsed as JSON but no supported schema accepts it. Strings are additionally capped by UTF-8 byte length at input parsing; schema lengths use JSON Schema character semantics.
+String formats are enforced, never just tolerated ([#24](https://github.com/mycaravam-crypto/firewizz/issues/24)):
 
-Unsupported in this profile: pattern and all string formats (rather than accepting potentially different ECMA-262 semantics); nullable, readOnly/writeOnly, allOf/oneOf/anyOf/not, discriminator, uniqueItems, unbounded objects/arrays/strings/numbers, non-scalar enums, arbitrary additionalProperties, external references, parameter/body references, callbacks, multipart, streaming and non-JSON bodies. Unknown or misspelled schema keywords are a compile error. Unsupported response-only schemas are not compiled unless reused by a request; there is no response enforcement.
+| Format | Accepted text | Enforced by |
+|---|---|---|
+| `date` | RFC 3339 full-date, for example `2026-12-16` | the Draft 4 validator |
+| `uuid` | `8-4-4-4-12` hex digits, either case; no braces or compact form | a fixed anchored pattern owned by Firewizz (the Draft 4 validator does not check uuid) |
+| `time` | `HH:mm:ss`, 00:00:00 to 23:59:59; no offset or fraction | a fixed anchored pattern owned by Firewizz (RFC 3339 full-time requires an offset; .NET `TimeOnly` and browsers send none) |
+
+All integer values, including those declared int64, are limited to the exact interoperable range -9,007,199,254,740,991 through 9,007,199,254,740,991; int32 bounds must additionally fit the signed 32-bit range. Fractional and exponent JSON number tokens parse as IEEE-754 doubles, the representation .NET, JavaScript and most backends use, and only `type: number` accepts them: `type: integer` rejects every double, including 1.0 and 1e0, as a body schema violation. Out-of-range tokens such as 1e400 are invalid JSON; YAML .inf and .nan are rejected in policies. No coercion or injection. Null is accepted only where a schema is nullable. Strings are additionally capped by UTF-8 byte length at input parsing; schema lengths use JSON Schema character semantics.
+
+Unsupported in this profile: pattern and every string format not listed above, such as date-time or email (rather than accepting potentially different ECMA-262 semantics); readOnly/writeOnly, allOf/oneOf/anyOf/not, discriminator, uniqueItems, unbounded objects/arrays/strings/numbers, non-scalar enums, arbitrary additionalProperties, external references, parameter/body references, callbacks, multipart, streaming and non-JSON bodies. Unknown or misspelled schema keywords are a compile error. Unsupported response-only schemas are not compiled unless reused by a request; there is no response enforcement.
 
 ## Resource envelope
 
