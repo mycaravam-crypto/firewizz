@@ -122,7 +122,7 @@ impl Proxy {
         self.emit(Details::Startup {
             version: env!("CARGO_PKG_VERSION"),
             warning: if self.mode == Mode::Observe {
-                Some("OBSERVE MODE: body schema violations are not blocked")
+                Some("OBSERVE MODE: policy violations are forwarded and logged as would_block")
             } else {
                 None
             },
