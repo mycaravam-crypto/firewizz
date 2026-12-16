@@ -7,8 +7,10 @@ use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 struct FixturePolicy {
     get: Operation,
@@ -247,7 +249,7 @@ async fn valid_request_preserves_target_and_removes_untrusted_transport_headers(
         let seen = &requests[0];
         assert_eq!(seen.method, Method::GET);
         assert_eq!(seen.target, "/items/sensitive-id?limit=1");
-        assert_eq!(seen.headers["host"], backend.address.to_string());
+        assert_eq!(seen.headers["host"].to_str().unwrap(), backend.address.to_string());
         assert_eq!(seen.headers["authorization"], "secret-token");
         for name in ["forwarded", "x-forwarded-host", "x-transient"] {
             assert!(!seen.headers.contains_key(name), "{name}");
@@ -280,8 +282,8 @@ async fn chunked_body_is_completely_validated_and_reframed() {
     {
         let requests = backend.requests.lock().unwrap();
         let seen = &requests[0];
-        assert_eq!(seen.body, body);
-        assert_eq!(seen.headers["content-length"], body.len().to_string());
+        assert_eq!(seen.body.as_ref(), body.as_bytes());
+        assert_eq!(seen.headers["content-length"].to_str().unwrap(), body.len().to_string());
         assert!(!seen.headers.contains_key("transfer-encoding"));
     }
     proxy.stop().await;
