@@ -21,6 +21,10 @@ pub(crate) struct RequestRecord {
     pub(crate) status: u16,
     pub(crate) duration_ms: u64,
     pub(crate) upstream_failure: Option<Reason>,
+    /// Policy-defined names of browser metadata headers present on a forwarded
+    /// request: removed in enforce mode, forwarded and only reported in observe.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) metadata_headers: Vec<&'static str>,
 }
 
 pub(crate) fn operation_name(operation: Option<&Operation>) -> String {
@@ -315,6 +319,7 @@ mod tests {
                 status: 400,
                 duration_ms: 2,
                 upstream_failure: None,
+                metadata_headers: vec!["user-agent"],
             }),
         );
         sink.emit(
@@ -346,6 +351,10 @@ mod tests {
         assert_eq!(records[0]["method"], "POST");
         assert_eq!(records[0]["reason"], "body_schema_violation");
         assert_eq!(records[0]["policy_digest"], digest.hex());
+        assert_eq!(
+            records[0]["metadata_headers"],
+            serde_json::json!(["user-agent"])
+        );
         for key in ["path", "query", "headers", "body", "client_ip"] {
             assert!(records[0].get(key).is_none());
         }
