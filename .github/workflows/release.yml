@@ -1,7 +1,10 @@
 name: Release
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+    # GitHub Actions uses glob patterns, not regular expressions. Validate the
+    # complete SemVer tag and Cargo version in the workflow before publishing.
+    tags:
+      - 'v*'
 
 permissions: {}
 
