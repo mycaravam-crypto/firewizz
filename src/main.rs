@@ -54,7 +54,9 @@ fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
     })?;
     let cookies = checked.policy().declared_cookie_names();
     if cookies.is_empty() {
-        eprintln!("warning: no OpenAPI cookie parameters declared; all incoming cookies are stripped in enforce mode");
+        eprintln!(
+            "warning: no OpenAPI cookie parameters declared; all incoming cookies are stripped in enforce mode"
+        );
     } else {
         eprintln!(
             "warning: only declared OpenAPI cookies are forwarded ({}); all other cookies are stripped in enforce mode",
