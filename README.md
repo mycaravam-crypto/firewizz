@@ -38,7 +38,7 @@ cargo deny check
 wc -c < target/x86_64-unknown-linux-gnu/release/firewizz
 ```
 
-Install cargo-deny separately for the dependency check. CI records the stripped release executable size in its job summary; the initial numeric baseline is pending the first successful build. Release uses LTO, one codegen unit and stripping; panic behavior remains the default until M3.
+Install cargo-deny separately for the dependency check. CI records the stripped release executable size in its job summary. M1 baseline: 294,720 bytes for x86_64-unknown-linux-gnu with rustc 1.100.1 (CI on ubuntu-24.04, reproduced locally). Release uses LTO, one codegen unit and stripping; panic behavior remains the default until M3.
 
 | Exit code | Meaning |
 |---|---|
