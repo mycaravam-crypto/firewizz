@@ -1,0 +1,28 @@
+openapi: 3.0.3
+info:
+  title: Local deployment fixture
+  version: "1"
+paths:
+  /health:
+    get:
+      responses:
+        "200":
+          description: Healthy
+  /items:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 32
+      responses:
+        "200":
+          description: Accepted
