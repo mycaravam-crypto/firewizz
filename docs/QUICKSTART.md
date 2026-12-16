@@ -55,6 +55,8 @@ In a second terminal, start Firewizz:
 
 `serve` runs the same check before binding, so an invalid policy never opens the listener. Events are written to stdout as JSON lines.
 
+`./target/release/firewizz health --config quickstart/firewizz.toml` exits 0 once Firewizz is listening, so the policy is loaded, and 1 otherwise. Compose uses it as the healthcheck.
+
 ## 5. Send requests
 
 In a third terminal:

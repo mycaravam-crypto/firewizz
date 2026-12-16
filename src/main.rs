@@ -1,5 +1,6 @@
-use firewizz::config::{CheckedPolicy, DEFAULT_CONFIG, Mode};
+use firewizz::config::{CheckedPolicy, Config, DEFAULT_CONFIG, Mode};
 use firewizz::enforcement::CompiledPolicy;
+use firewizz::health;
 use firewizz::proxy::{Proxy, Upstream};
 use firewizz::reload;
 use std::ffi::OsString;
@@ -10,7 +11,8 @@ use std::time::Duration;
 
 const HELP: &str = concat!(
     "Firewizz — OpenAPI request-allowlist reverse proxy (development)\n",
-    "Usage: firewizz [--help | --version | check [--config <path>] | serve [--config <path>]]\n",
+    "Usage: firewizz [--help | --version | check [--config <path>] | serve [--config <path>]\n",
+    "                | health [--config <path>]]\n",
     "Default configuration: /etc/firewizz/firewizz.toml\n",
     "Development build: not production ready until the M5 and M6 release gates pass."
 );
@@ -60,6 +62,22 @@ fn check(path: &Path) -> ExitCode {
         checked.digest_hex()
     );
     ExitCode::SUCCESS
+}
+
+/// Readiness for Compose: reads only the configuration, so a running server
+/// stays healthy while a rejected policy edit waits for a fixed one.
+fn health(path: &Path) -> ExitCode {
+    let config = match Config::load(path) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(INVALID_POLICY);
+        }
+    };
+    match health::probe(config.listen()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => runtime_failure(&format!("not ready: {}", error.kind())),
+    }
 }
 
 fn runtime_failure(message: &str) -> ExitCode {
@@ -176,9 +194,10 @@ fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         Some("--version" | "-V") if args.next().is_none() => {
             println!("firewizz {}", env!("CARGO_PKG_VERSION"));
         }
-        Some(command @ ("check" | "serve")) => {
+        Some(command @ ("check" | "serve" | "health")) => {
             return match config_path(args) {
                 Ok(path) if command == "check" => check(Path::new(&path)),
+                Ok(path) if command == "health" => health(Path::new(&path)),
                 Ok(path) => serve(Path::new(&path)),
                 Err(code) => code,
             };

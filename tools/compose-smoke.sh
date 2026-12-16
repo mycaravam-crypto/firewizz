@@ -22,6 +22,14 @@ docker compose config --quiet
 docker compose build firewizz
 docker compose run --rm --no-deps firewizz check
 docker compose up -d
+# Readiness (#31): the edge waits for this healthcheck; it reads only the config.
+health_status() { docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q firewizz)"; }
+for _ in $(seq 1 30); do
+  [[ "$(health_status)" == healthy ]] && break
+  sleep 1
+done
+[[ "$(health_status)" == healthy ]]
+docker compose exec -T firewizz firewizz health
 url=http://127.0.0.1:18080
 ready=0
 for _ in $(seq 1 30); do
@@ -149,6 +157,8 @@ event=$(reload)
 [[ "$(field reason "$event")" == invalid_policy ]]
 [[ "$(field policy_digest "$event")" == "$initial" ]]
 [[ "$(valid_post)" == 200 ]]
+# Still serving the active policy, so still healthy.
+docker compose exec -T firewizz firewizz health
 
 # 4. Directory mount, file renamed into place: the reload sees it.
 cp "$health_only" "$FIREWIZZ_FILES/openapi.yaml.new"
@@ -162,6 +172,8 @@ before=$(posts)
 [[ "$(posts)" == "$before" ]]
 docker compose stop api
 [[ "$(code "$url/health")" == 502 ]]
+# A backend outage is not a Firewizz readiness failure.
+docker compose exec -T firewizz firewizz health
 docker compose stop firewizz
 # Capture first: with pipefail, grep -q could SIGPIPE the log writer.
 events=$(docker compose logs --no-color firewizz)

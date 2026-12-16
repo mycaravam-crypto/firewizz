@@ -209,10 +209,17 @@ pub struct CheckedPolicy {
     digest: [u8; 32],
 }
 
-impl CheckedPolicy {
+impl Config {
+    /// Reads and validates only the configuration file, without the policy.
     pub fn load(path: &Path) -> Result<Self, CheckError> {
         let bytes = bounded_file(path, MAX_CONFIG).map_err(CheckError::ReadConfig)?;
-        let config = Config::parse(&bytes)?;
+        Self::parse(&bytes)
+    }
+}
+
+impl CheckedPolicy {
+    pub fn load(path: &Path) -> Result<Self, CheckError> {
+        let config = Config::load(path)?;
         let policy_path: PathBuf = path
             .parent()
             .unwrap_or_else(|| Path::new("."))

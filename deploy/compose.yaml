@@ -13,6 +13,13 @@ services:
     security_opt: [no-new-privileges:true]
     init: true
     stop_grace_period: 15s
+    # Ready means listening, which serve does only after the policy validates (#31).
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/firewizz", "health"]
+      interval: 2s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
   api:
     image: python:3.13-alpine
     command: ["python", "-u", "/fixture/backend.py"]
@@ -27,6 +34,9 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
   edge:
     image: caddy:2-alpine
+    depends_on:
+      firewizz:
+        condition: service_healthy
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     ports:

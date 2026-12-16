@@ -44,6 +44,15 @@ impl Fixture {
         command
     }
 
+    fn health(&self) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_firewizz"))
+            .arg("health")
+            .arg("--config")
+            .arg(self.0.join("firewizz.toml"))
+            .output()
+            .unwrap()
+    }
+
     fn run(&self) -> Output {
         self.command().output().unwrap()
     }
@@ -320,4 +329,55 @@ fn sighup_reloads_a_valid_policy_and_keeps_serving_on_rejection() {
         ]
     );
     assert!(seen.iter().all(|e| e["mode"] == "enforce"));
+}
+
+/// #31: health reports readiness from the listener alone, within its fixed timeout.
+#[cfg(unix)]
+#[test]
+fn health_reflects_a_listening_server() {
+    let listen = free_port();
+    let fixture = Fixture::new(listen, free_port());
+    let before = fixture.health();
+    assert_eq!(before.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&before.stderr).contains("not ready"));
+
+    let child = fixture.command().spawn().unwrap();
+    let pid = child.id().to_string();
+    let started = Instant::now();
+    loop {
+        let output = fixture.health();
+        if output.status.success() {
+            assert!(output.stdout.is_empty() && output.stderr.is_empty());
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "never healthy");
+        thread::sleep(Duration::from_millis(20));
+    }
+    // The running server stays healthy while a broken policy edit is pending:
+    // health reads only the configuration.
+    fs::write(fixture.0.join("openapi.yaml"), "openapi: 3.1.0").unwrap();
+    assert!(fixture.health().status.success());
+
+    let status = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+    assert!(status.success());
+    let output = wait_for_output(child, Duration::from_secs(10));
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(fixture.health().status.code(), Some(1));
+}
+
+#[test]
+fn health_rejects_invalid_configuration() {
+    let fixture = Fixture::new(free_port(), free_port());
+    fs::write(
+        fixture.0.join("firewizz.toml"),
+        "listen = \"127.0.0.1:0\"\n",
+    )
+    .unwrap();
+    let output = fixture.health();
+    assert_eq!(output.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid configuration"));
+    fs::remove_file(fixture.0.join("firewizz.toml")).unwrap();
+    let output = fixture.health();
+    assert_eq!(output.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot read configuration"));
 }

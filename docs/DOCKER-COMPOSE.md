@@ -56,6 +56,13 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+    # Healthy once the listener is up, which happens only after the policy validates.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/firewizz", "health"]
+      interval: 2s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
     # Set mem_limit, cpus and pids_limit from M5 measurements; values are pending.
 
   api:
@@ -64,6 +71,9 @@ services:
 
   reverse-proxy:
     networks: [edge, firewall]
+    depends_on:
+      firewizz:
+        condition: service_healthy
     # Retain existing public TLS ports and its existing network.
 
 networks:
@@ -96,7 +106,7 @@ Preserve the path and query; include any exact /api route if your application us
 - Run `docker compose config --quiet`.
 - Run the offline policy check with the same mounted files: `docker compose run --rm --no-deps firewizz check` (the M6 image must verify the entrypoint and default config path). Before the image exists, use `cargo run --locked -- check --config examples/firewizz.toml` locally.
 - Run `docker compose up -d` and inspect `docker compose logs firewizz`.
-- Verify readiness using the release's documented check; container running status alone is not readiness.
+- Verify readiness with `docker compose ps firewizz` (status `healthy`); container running status alone is not readiness.
 - Send known valid and invalid requests via the existing TLS endpoint; verify denied requests never reach the backend. Verify application authorization and absence of direct backend exposure.
 
 ### Policy updates

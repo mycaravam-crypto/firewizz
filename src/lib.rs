@@ -7,6 +7,7 @@ pub mod forwarding;
 pub mod gate;
 mod head;
 mod headers;
+pub mod health;
 mod input;
 mod parameters;
 pub mod policy;
