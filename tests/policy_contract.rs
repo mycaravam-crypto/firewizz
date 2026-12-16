@@ -28,9 +28,18 @@ fn route_prefix_method_and_scalar_parameters_are_enforced() {
     assert_eq!(policy.operations().count(), 4);
     let mut headers = HeaderMap::new();
     headers.insert("x-tenant", HeaderValue::from_static("alpha"));
-    headers.insert("authorization", HeaderValue::from_static("Bearer credential"));
+    headers.insert(
+        "authorization",
+        HeaderValue::from_static("Bearer credential"),
+    );
     expect_allowed(
-        policy.validate(&Method::GET, "/api/items/1", Some("verbose=true"), &headers, b""),
+        policy.validate(
+            &Method::GET,
+            "/api/items/1",
+            Some("verbose=true"),
+            &headers,
+            b"",
+        ),
         "/api/items/{id}",
         Method::GET,
     );
@@ -65,7 +74,12 @@ fn route_prefix_method_and_scalar_parameters_are_enforced() {
             Reason::InvalidPath,
         );
     }
-    for method in [Method::HEAD, Method::OPTIONS, Method::TRACE, Method::CONNECT] {
+    for method in [
+        Method::HEAD,
+        Method::OPTIONS,
+        Method::TRACE,
+        Method::CONNECT,
+    ] {
         expect_denied(
             policy.validate(&method, "/api/items/1", None, &headers, b""),
             Reason::MethodNotAllowed,
@@ -99,9 +113,7 @@ fn body_validation_distinguishes_invalid_json_from_schema_violations() {
     let policy = Policy::compile(SPEC).unwrap();
     let mut headers = HeaderMap::new();
     headers.insert("content-type", HeaderValue::from_static("application/json"));
-    let validate = |body: &[u8]| {
-        policy.validate(&Method::POST, "/api/items", None, &headers, body)
-    };
+    let validate = |body: &[u8]| policy.validate(&Method::POST, "/api/items", None, &headers, body);
     expect_allowed(
         validate(br#"{"name":"a","quantity":100,"tags":["one","two"]}"#),
         "/api/items",
@@ -131,16 +143,27 @@ fn body_validation_distinguishes_invalid_json_from_schema_violations() {
         expect_denied(validate(body.as_bytes()), Reason::InvalidJson);
     }
     expect_denied(validate(b""), Reason::MissingBody);
-    expect_denied(validate(&vec![b' '; 1024 * 1024 + 1]), Reason::RequestTooLarge);
+    expect_denied(
+        validate(&vec![b' '; 1024 * 1024 + 1]),
+        Reason::RequestTooLarge,
+    );
     let good = br#"{"name":"a","quantity":1}"#;
-    for media in ["application/xml", "application/problem+json", "application/json; charset=latin1", "application/json; charset=utf-8; extra=1"] {
+    for media in [
+        "application/xml",
+        "application/problem+json",
+        "application/json; charset=latin1",
+        "application/json; charset=utf-8; extra=1",
+    ] {
         headers.insert("content-type", HeaderValue::from_str(media).unwrap());
         expect_denied(
             policy.validate(&Method::POST, "/api/items", None, &headers, good),
             Reason::InvalidMediaType,
         );
     }
-    headers.insert("content-type", HeaderValue::from_static("application/json; charset=utf-8"));
+    headers.insert(
+        "content-type",
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
     expect_allowed(
         policy.validate(&Method::POST, "/api/items", None, &headers, good),
         "/api/items",
@@ -203,13 +226,22 @@ fn policy_rejects_unsupported_and_ambiguous_contracts_at_startup() {
     changed["security"] = json!([{"missing":[]}]);
     cases.push(changed);
     cases.push(json_policy(json!({"type":"object","properties":{}})));
-    cases.push(json_policy(json!({"type":"string","maxLength":5,"maxLenght":2})));
-    cases.push(json_policy(json!({"$ref":"https://example.invalid/schema"})));
+    cases.push(json_policy(
+        json!({"type":"string","maxLength":5,"maxLenght":2}),
+    ));
+    cases.push(json_policy(
+        json!({"$ref":"https://example.invalid/schema"}),
+    ));
     for changed in cases {
-        assert!(Policy::compile(&serde_json::to_vec(&changed).unwrap()).is_err(), "{changed}");
+        assert!(
+            Policy::compile(&serde_json::to_vec(&changed).unwrap()).is_err(),
+            "{changed}"
+        );
     }
     let typo = json_policy(json!({"type":"string","maxLength":5,"maxLenght":2}));
-    let error = Policy::compile(&serde_json::to_vec(&typo).unwrap()).err().unwrap();
+    let error = Policy::compile(&serde_json::to_vec(&typo).unwrap())
+        .err()
+        .unwrap();
     assert!(error.pointer.ends_with("/maxLenght"));
     assert!(error.pointer.contains("/paths/~1items/"));
 }

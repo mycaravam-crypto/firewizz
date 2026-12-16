@@ -76,8 +76,11 @@ impl Config {
         }
         let text = std::str::from_utf8(bytes)
             .map_err(|_| CheckError::InvalidConfig("expected UTF-8 TOML"))?;
-        let source: FileConfig = toml::from_str(text)
-            .map_err(|_| CheckError::InvalidConfig("expected listen, upstream, policy and optional mode; unknown fields forbidden"))?;
+        let source: FileConfig = toml::from_str(text).map_err(|_| {
+            CheckError::InvalidConfig(
+                "expected listen, upstream, policy and optional mode; unknown fields forbidden",
+            )
+        })?;
         let listen: SocketAddr = source
             .listen
             .parse()
@@ -87,7 +90,9 @@ impl Config {
         }
         let upstream = canonical_upstream(&source.upstream)?;
         if source.policy.is_empty() || source.policy.chars().any(char::is_control) {
-            return Err(CheckError::InvalidConfig("policy must be a nonempty local file path"));
+            return Err(CheckError::InvalidConfig(
+                "policy must be a nonempty local file path",
+            ));
         }
         Ok(Self {
             listen,
@@ -133,7 +138,8 @@ impl Config {
 }
 
 fn canonical_upstream(value: &str) -> Result<String, CheckError> {
-    let invalid = || CheckError::InvalidConfig("upstream must be http://host:port with no base path");
+    let invalid =
+        || CheckError::InvalidConfig("upstream must be http://host:port with no base path");
     let uri: Uri = value.parse().map_err(|_| invalid())?;
     if uri.scheme_str() != Some("http") || uri.path() != "/" || uri.query().is_some() {
         return Err(invalid());
@@ -141,28 +147,42 @@ fn canonical_upstream(value: &str) -> Result<String, CheckError> {
     let authority = uri.authority().ok_or_else(invalid)?;
     let host = authority.host();
     if host.is_empty()
-        || !host.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))
         || authority.as_str().contains('@')
     {
         return Err(invalid());
     }
-    let port = authority.port_u16().filter(|port| *port != 0).ok_or_else(invalid)?;
+    let port = authority
+        .port_u16()
+        .filter(|port| *port != 0)
+        .ok_or_else(invalid)?;
     Ok(format!("http://{}:{port}", host.to_ascii_lowercase()))
 }
 
 fn bounded_file(path: &Path, max: usize) -> io::Result<Vec<u8>> {
     // Operator-controlled regular files only; no device/pipe reads.
     if !path.metadata()?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected regular file"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected regular file",
+        ));
     }
     let file = File::open(path)?;
     if !file.metadata()?.is_file() || file.metadata()?.len() > max as u64 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "file size or type"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file size or type",
+        ));
     }
     let mut bytes = Vec::new();
     file.take(max as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > max {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "file size limit"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file size limit",
+        ));
     }
     Ok(bytes)
 }
@@ -184,7 +204,11 @@ impl CheckedPolicy {
         let spec = bounded_file(&policy_path, MAX_DOCUMENT).map_err(CheckError::ReadPolicy)?;
         let policy = Policy::compile(&spec).map_err(CheckError::InvalidPolicy)?;
         let digest = config.digest(&spec);
-        Ok(Self { config, policy, digest })
+        Ok(Self {
+            config,
+            policy,
+            digest,
+        })
     }
 
     pub fn config(&self) -> &Config {
@@ -249,7 +273,8 @@ policy = "openapi.yaml"
     #[test]
     fn digest_is_stable_and_changes_with_policy_or_effective_config() {
         let config = Config::parse(VALID.as_bytes()).unwrap();
-        let equivalent = Config::parse(format!("# comment\n{VALID}\nmode='enforce'").as_bytes()).unwrap();
+        let equivalent =
+            Config::parse(format!("# comment\n{VALID}\nmode='enforce'").as_bytes()).unwrap();
         let observe = Config::parse(format!("{VALID}\nmode='observe'").as_bytes()).unwrap();
         assert_eq!(config.digest(b"a"), equivalent.digest(b"a"));
         assert_ne!(config.digest(b"a"), config.digest(b"b"));

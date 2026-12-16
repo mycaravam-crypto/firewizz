@@ -39,9 +39,9 @@ pub(crate) struct Parameters(Vec<Parameter>);
 
 fn unreserved(text: &str) -> bool {
     !text.is_empty()
-        && text.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
-        })
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
 }
 
 fn query_values(query: Option<&str>) -> Option<BTreeMap<&str, &str>> {
@@ -116,7 +116,12 @@ impl Parameters {
                             .iter()
                             .position(|part| *part == marker.as_str())
                             .filter(|_| required)
-                            .ok_or_else(|| CompileError::new(&pointer, "path parameter must match template and be required"))?;
+                            .ok_or_else(|| {
+                                CompileError::new(
+                                    &pointer,
+                                    "path parameter must match template and be required",
+                                )
+                            })?;
                         (Location::Path(index), "simple", false)
                     }
                     "query" => (Location::Query, "form", true),
@@ -124,36 +129,68 @@ impl Parameters {
                         let header = HeaderName::from_bytes(name.as_bytes())
                             .map_err(|_| CompileError::new(&pointer, "invalid header name"))?;
                         if INFRASTRUCTURE.contains(&header.as_str())
-                            || matches!(header.as_str(), "connection" | "transfer-encoding" | "upgrade" | "trailer" | "expect" | "forwarded" | "x-real-ip")
+                            || matches!(
+                                header.as_str(),
+                                "connection"
+                                    | "transfer-encoding"
+                                    | "upgrade"
+                                    | "trailer"
+                                    | "expect"
+                                    | "forwarded"
+                                    | "x-real-ip"
+                            )
                             || header.as_str().starts_with("x-forwarded-")
                         {
-                            return Err(CompileError::new(&pointer, "reserved infrastructure header"));
+                            return Err(CompileError::new(
+                                &pointer,
+                                "reserved infrastructure header",
+                            ));
                         }
                         (Location::Header(header), "simple", false)
                     }
-                    _ => return Err(CompileError::new(&pointer, "unsupported parameter location")),
+                    _ => {
+                        return Err(CompileError::new(
+                            &pointer,
+                            "unsupported parameter location",
+                        ));
+                    }
                 };
-                if source.get("style").is_some_and(|value| value.as_str() != Some(style))
-                    || source.get("explode").is_some_and(|value| value.as_bool() != Some(explode))
+                if source
+                    .get("style")
+                    .is_some_and(|value| value.as_str() != Some(style))
+                    || source
+                        .get("explode")
+                        .is_some_and(|value| value.as_bool() != Some(explode))
                     || ["allowEmptyValue", "allowReserved"].iter().any(|key| {
-                        source.get(*key).is_some_and(|value| value.as_bool() != Some(false))
+                        source
+                            .get(*key)
+                            .is_some_and(|value| value.as_bool() != Some(false))
                     })
                 {
-                    return Err(CompileError::new(&pointer, "unsupported parameter serialization"));
+                    return Err(CompileError::new(
+                        &pointer,
+                        "unsupported parameter serialization",
+                    ));
                 }
                 if parameters.iter().any(|parameter| {
                     parameter.location == location
                         && (matches!(location, Location::Path(_) | Location::Header(_))
                             || parameter.name == name)
                 }) {
-                    return Err(CompileError::new(&pointer, "duplicate parameter declaration"));
+                    return Err(CompileError::new(
+                        &pointer,
+                        "duplicate parameter declaration",
+                    ));
                 }
                 let schema_value = source
                     .get("schema")
                     .ok_or_else(|| CompileError::new(&pointer, "parameter schema required"))?;
                 let schema = compiler.compile(schema_value, &child(&pointer, "schema"))?;
                 if !matches!(schema.kind, Kind::String | Kind::Integer | Kind::Boolean) {
-                    return Err(CompileError::new(&pointer, "only scalar parameters supported"));
+                    return Err(CompileError::new(
+                        &pointer,
+                        "only scalar parameters supported",
+                    ));
                 }
                 parameters.push(Parameter {
                     name: name.to_owned(),
@@ -165,9 +202,14 @@ impl Parameters {
         }
         for (index, part) in template_parts.iter().enumerate() {
             if part.starts_with('{')
-                && !parameters.iter().any(|parameter| parameter.location == Location::Path(index))
+                && !parameters
+                    .iter()
+                    .any(|parameter| parameter.location == Location::Path(index))
             {
-                return Err(CompileError::new(sources[1].0, "missing path parameter declaration"));
+                return Err(CompileError::new(
+                    sources[1].0,
+                    "missing path parameter declaration",
+                ));
             }
         }
         Ok(Self(parameters))
@@ -245,7 +287,17 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-tenant", HeaderValue::from_static("alpha"));
         assert!(params.valid("/items/1", Some("limit=10"), &headers));
-        for query in ["limit=0", "limit=11", "limit=01", "limit=1&limit=2", "limit=%31", "limit=1&extra=2", "limit=", "limit=+1", ""] {
+        for query in [
+            "limit=0",
+            "limit=11",
+            "limit=01",
+            "limit=1&limit=2",
+            "limit=%31",
+            "limit=1&extra=2",
+            "limit=",
+            "limit=+1",
+            "",
+        ] {
             assert!(!params.valid("/items/1", Some(query), &headers), "{query}");
         }
         assert!(!params.valid("/items/100", None, &headers));
@@ -264,8 +316,22 @@ mod tests {
             json!([{"name":"host","in":"header","schema":{"type":"string","maxLength":5}}]),
             json!([{"name":"id","in":"cookie","schema":{"type":"string","maxLength":5}}]),
         ] {
-            assert!(Parameters::compile(&mut Compiler::new(&doc), "/items/{id}", [("/path", None), ("/op", Some(&value))]).is_err());
+            assert!(
+                Parameters::compile(
+                    &mut Compiler::new(&doc),
+                    "/items/{id}",
+                    [("/path", None), ("/op", Some(&value))]
+                )
+                .is_err()
+            );
         }
-        assert!(Parameters::compile(&mut Compiler::new(&doc), "/items/{id}", [("/path", None), ("/op", None)]).is_err());
+        assert!(
+            Parameters::compile(
+                &mut Compiler::new(&doc),
+                "/items/{id}",
+                [("/path", None), ("/op", None)]
+            )
+            .is_err()
+        );
     }
 }

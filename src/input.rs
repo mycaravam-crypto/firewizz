@@ -202,7 +202,10 @@ mod tests {
 
     #[test]
     fn json_requires_unique_keys_and_exact_integers() {
-        assert_eq!(super::json(br#"{"a":[1,true,null]}"#), Ok(json!({"a":[1,true,null]})));
+        assert_eq!(
+            super::json(br#"{"a":[1,true,null]}"#),
+            Ok(json!({"a":[1,true,null]}))
+        );
         for input in [
             r#"{"a":1,"a":2}"#,
             r#"{"a":{"x":1,"x":2}}"#,
@@ -213,18 +216,28 @@ mod tests {
             r#"{"a":-9007199254740992}"#,
             r#"{} {}"#,
         ] {
-            assert_eq!(super::json(input.as_bytes()), Err(InputError::Syntax), "{input}");
+            assert_eq!(
+                super::json(input.as_bytes()),
+                Err(InputError::Syntax),
+                "{input}"
+            );
         }
         assert!(super::json(&[0xff]).is_err());
         assert!(super::json(b"\xef\xbb\xbf{}").is_err());
         let depth = format!("{}0{}", "[".repeat(34), "]".repeat(34));
         assert!(super::json(depth.as_bytes()).is_err());
-        assert_eq!(super::json(&vec![b' '; MAX_BODY + 1]), Err(InputError::Size));
+        assert_eq!(
+            super::json(&vec![b' '; MAX_BODY + 1]),
+            Err(InputError::Size)
+        );
     }
 
     #[test]
     fn yaml_has_strict_keys_and_scalars() {
-        assert_eq!(document(b"a: [yes, no, true, 010]"), Ok(json!({"a":["yes","no",true,"010"]})));
+        assert_eq!(
+            document(b"a: [yes, no, true, 010]"),
+            Ok(json!({"a":["yes","no",true,"010"]}))
+        );
         for input in [
             "a: 1\na: 2",
             "1: a\n'1': b",

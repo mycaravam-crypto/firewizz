@@ -72,14 +72,26 @@ impl Policy {
         let root = object(document, "")?;
         keys(
             root,
-            &["openapi", "info", "servers", "paths", "components", "security", "tags", "externalDocs"],
+            &[
+                "openapi",
+                "info",
+                "servers",
+                "paths",
+                "components",
+                "security",
+                "tags",
+                "externalDocs",
+            ],
             "",
         )?;
         let version = string(root, "openapi", "")?;
         if !version.strip_prefix("3.0.").is_some_and(|patch| {
             !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit())
         }) {
-            return Err(CompileError::new("/openapi", "only OpenAPI 3.0.x supported"));
+            return Err(CompileError::new(
+                "/openapi",
+                "only OpenAPI 3.0.x supported",
+            ));
         }
         let info = root
             .get("info")
@@ -107,14 +119,12 @@ impl Policy {
         if paths.is_empty() {
             return Err(CompileError::new("/paths", "empty policy"));
         }
-        let templates: Vec<String> = paths
-            .keys()
-            .map(|path| format!("{prefix}{path}"))
-            .collect();
+        let templates: Vec<String> = paths.keys().map(|path| format!("{prefix}{path}")).collect();
         // Validate the unprefixed path as well, so an invalid key cannot
         // become a valid literal after joining with a server prefix.
         for path in paths.keys() {
-            Route::compile(path).map_err(|_| CompileError::new(&child("/paths", path), "invalid route"))?;
+            Route::compile(path)
+                .map_err(|_| CompileError::new(&child("/paths", path), "invalid route"))?;
         }
         let refs: Vec<_> = templates.iter().map(String::as_str).collect();
         let routes = compile_routes(&refs)
@@ -135,7 +145,9 @@ impl Policy {
             keys(item, &allowed, &pointer)?;
             let mut entries = Vec::new();
             for method in METHODS {
-                let Some(operation) = item.get(*method) else { continue };
+                let Some(operation) = item.get(*method) else {
+                    continue;
+                };
                 count += 1;
                 if count > MAX_OPERATIONS {
                     return Err(CompileError::new("/paths", "operation limit"));
@@ -144,7 +156,18 @@ impl Policy {
                 let operation = object(operation, &location)?;
                 keys(
                     operation,
-                    &["tags", "summary", "description", "externalDocs", "operationId", "parameters", "requestBody", "responses", "deprecated", "security"],
+                    &[
+                        "tags",
+                        "summary",
+                        "description",
+                        "externalDocs",
+                        "operationId",
+                        "parameters",
+                        "requestBody",
+                        "responses",
+                        "deprecated",
+                        "security",
+                    ],
                     &location,
                 )?;
                 if let Some(security) = operation.get("security") {
@@ -161,7 +184,10 @@ impl Policy {
                     if status != "default"
                         && !(status.len() == 3 && status.bytes().all(|byte| byte.is_ascii_digit()))
                     {
-                        return Err(CompileError::new(&child(&location, "responses"), "unsupported response status"));
+                        return Err(CompileError::new(
+                            &child(&location, "responses"),
+                            "unsupported response status",
+                        ));
                     }
                     object(response, &child(&location, "responses"))?;
                 }
@@ -177,9 +203,16 @@ impl Policy {
                 )?;
                 let body = if let Some(body) = operation.get("requestBody") {
                     if !matches!(*method, "post" | "put" | "patch") {
-                        return Err(CompileError::new(&location, "request body unsupported for this method"));
+                        return Err(CompileError::new(
+                            &location,
+                            "request body unsupported for this method",
+                        ));
                     }
-                    Some(compile_body(&mut compiler, body, &child(&location, "requestBody"))?)
+                    Some(compile_body(
+                        &mut compiler,
+                        body,
+                        &child(&location, "requestBody"),
+                    )?)
                 } else {
                     None
                 };
@@ -193,7 +226,10 @@ impl Policy {
                 });
             }
             if entries.is_empty() {
-                return Err(CompileError::new(&pointer, "route has no supported operations"));
+                return Err(CompileError::new(
+                    &pointer,
+                    "route has no supported operations",
+                ));
             }
             operations.push(entries);
         }
@@ -277,7 +313,9 @@ impl Policy {
 }
 
 fn server_prefix(value: Option<&Value>) -> Result<String, CompileError> {
-    let Some(value) = value else { return Ok(String::new()) };
+    let Some(value) = value else {
+        return Ok(String::new());
+    };
     let servers = value
         .as_array()
         .filter(|servers| servers.len() == 1)
@@ -289,7 +327,10 @@ fn server_prefix(value: Option<&Value>) -> Result<String, CompileError> {
         return Ok(String::new());
     }
     if url.contains(['{', '}']) || Route::compile(url).is_err() {
-        return Err(CompileError::new("/servers/0/url", "server must be a canonical relative base path"));
+        return Err(CompileError::new(
+            "/servers/0/url",
+            "server must be a canonical relative base path",
+        ));
     }
     Ok(url.to_owned())
 }
@@ -303,11 +344,20 @@ fn check_references(value: &Value, document: &Value, pointer: &str) -> Result<()
                     let target = value
                         .as_str()
                         .and_then(|value| value.strip_prefix("#/components/schemas/"))
-                        .filter(|name| !name.is_empty() && name.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
-                        }))
-                        .ok_or_else(|| CompileError::new(&location, "only local schema references supported"))?;
-                    if document.pointer(&format!("/components/schemas/{target}")).is_none() {
+                        .filter(|name| {
+                            !name.is_empty()
+                                && name.bytes().all(|byte| {
+                                    byte.is_ascii_alphanumeric()
+                                        || matches!(byte, b'.' | b'-' | b'_')
+                                })
+                        })
+                        .ok_or_else(|| {
+                            CompileError::new(&location, "only local schema references supported")
+                        })?;
+                    if document
+                        .pointer(&format!("/components/schemas/{target}"))
+                        .is_none()
+                    {
                         return Err(CompileError::new(&location, "unresolved local reference"));
                     }
                 } else {
@@ -334,7 +384,9 @@ fn check_security(value: &Value, document: &Value, pointer: &str) -> Result<(), 
             if document
                 .pointer(&child("/components/securitySchemes", scheme))
                 .is_none()
-                || !scopes.as_array().is_some_and(|scopes| scopes.iter().all(Value::is_string))
+                || !scopes
+                    .as_array()
+                    .is_some_and(|scopes| scopes.iter().all(Value::is_string))
             {
                 return Err(CompileError::new(pointer, "invalid security declaration"));
             }
@@ -380,8 +432,12 @@ fn json_media_type(headers: &HeaderMap) -> bool {
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| {
             let mut parts = value.split(';');
-            parts.next().is_some_and(|part| part.trim().eq_ignore_ascii_case("application/json"))
-                && parts.next().is_none_or(|part| part.trim().eq_ignore_ascii_case("charset=utf-8"))
+            parts
+                .next()
+                .is_some_and(|part| part.trim().eq_ignore_ascii_case("application/json"))
+                && parts
+                    .next()
+                    .is_none_or(|part| part.trim().eq_ignore_ascii_case("charset=utf-8"))
                 && parts.next().is_none()
         })
 }

@@ -50,7 +50,10 @@ pub(crate) fn keys(
 ) -> Result<(), CompileError> {
     for name in object.keys() {
         if !allowed.contains(&name.as_str()) {
-            return Err(CompileError::new(&child(pointer, name), "unsupported field"));
+            return Err(CompileError::new(
+                &child(pointer, name),
+                "unsupported field",
+            ));
         }
     }
     Ok(())
@@ -119,11 +122,7 @@ impl<'a> Compiler<'a> {
         Self { document, count: 0 }
     }
 
-    pub(crate) fn compile(
-        &mut self,
-        value: &Value,
-        pointer: &str,
-    ) -> Result<Schema, CompileError> {
+    pub(crate) fn compile(&mut self, value: &Value, pointer: &str) -> Result<Schema, CompileError> {
         let (kind, normalized) = self.expand(value, pointer, 0, &mut Vec::new())?;
         let validator = jsonschema::draft4::options()
             .should_validate_formats(true)
@@ -152,7 +151,9 @@ impl<'a> Compiler<'a> {
                 .as_str()
                 .and_then(|reference| reference.strip_prefix("#/components/schemas/"))
                 .filter(|name| component_name(name))
-                .ok_or_else(|| CompileError::new(pointer, "only local schema references supported"))?;
+                .ok_or_else(|| {
+                    CompileError::new(pointer, "only local schema references supported")
+                })?;
             let target_pointer = format!("/components/schemas/{target}");
             if stack.len() >= MAX_REF_DEPTH || stack.contains(&target_pointer) {
                 return Err(CompileError::new(pointer, "reference cycle or depth limit"));
@@ -186,13 +187,30 @@ impl<'a> Compiler<'a> {
                 "format",
             ],
             Kind::Boolean => &[],
-            Kind::Object => &["properties", "required", "additionalProperties", "minProperties", "maxProperties"],
+            Kind::Object => &[
+                "properties",
+                "required",
+                "additionalProperties",
+                "minProperties",
+                "maxProperties",
+            ],
             Kind::Array => &["items", "minItems", "maxItems"],
         };
-        let common = ["type", "enum", "description", "title", "example", "default", "deprecated"];
+        let common = [
+            "type",
+            "enum",
+            "description",
+            "title",
+            "example",
+            "default",
+            "deprecated",
+        ];
         for key in source.keys() {
             if !common.contains(&key.as_str()) && !specific.contains(&key.as_str()) {
-                return Err(CompileError::new(&child(pointer, key), "unsupported schema keyword"));
+                return Err(CompileError::new(
+                    &child(pointer, key),
+                    "unsupported schema keyword",
+                ));
             }
         }
         let mut output = source.clone();
@@ -212,7 +230,10 @@ impl<'a> Compiler<'a> {
                     _ => false,
                 };
                 if !valid || values[..index].contains(value) {
-                    return Err(CompileError::new(pointer, "invalid or duplicate enum value"));
+                    return Err(CompileError::new(
+                        pointer,
+                        "invalid or duplicate enum value",
+                    ));
                 }
             }
         }
@@ -230,7 +251,10 @@ impl<'a> Compiler<'a> {
             }
             Kind::Object => {
                 if source.get("additionalProperties") != Some(&Value::Bool(false)) {
-                    return Err(CompileError::new(pointer, "explicit additionalProperties: false required"));
+                    return Err(CompileError::new(
+                        pointer,
+                        "explicit additionalProperties: false required",
+                    ));
                 }
                 let properties = source
                     .get("properties")
@@ -242,7 +266,8 @@ impl<'a> Compiler<'a> {
                 }
                 let mut compiled = Map::new();
                 for (name, value) in properties {
-                    let (_, schema) = self.expand(value, &child(&location, name), depth + 1, stack)?;
+                    let (_, schema) =
+                        self.expand(value, &child(&location, name), depth + 1, stack)?;
                     compiled.insert(name.clone(), schema);
                 }
                 if let Some(required) = source.get("required") {
@@ -251,10 +276,15 @@ impl<'a> Compiler<'a> {
                         .filter(|names| !names.is_empty())
                         .ok_or_else(|| CompileError::new(pointer, "invalid required list"))?;
                     for (index, name) in names.iter().enumerate() {
-                        if !name.as_str().is_some_and(|name| properties.contains_key(name))
+                        if !name
+                            .as_str()
+                            .is_some_and(|name| properties.contains_key(name))
                             || names[..index].contains(name)
                         {
-                            return Err(CompileError::new(pointer, "unknown or duplicate required property"));
+                            return Err(CompileError::new(
+                                pointer,
+                                "unknown or duplicate required property",
+                            ));
                         }
                     }
                 }
@@ -277,9 +307,9 @@ impl<'a> Compiler<'a> {
 
 fn component_name(name: &str) -> bool {
     !name.is_empty()
-        && name.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
-        })
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
 fn bounds(
@@ -292,7 +322,10 @@ fn bounds(
     let max = source.get(upper).and_then(Value::as_u64);
     let min = source.get(lower).map_or(Some(0), Value::as_u64);
     if !max.is_some_and(|max| max <= limit && min.is_some_and(|min| min <= max)) {
-        return Err(CompileError::new(pointer, "explicit valid upper bound required"));
+        return Err(CompileError::new(
+            pointer,
+            "explicit valid upper bound required",
+        ));
     }
     Ok(())
 }
@@ -312,11 +345,20 @@ fn integer_bounds(
     }
     for keyword in ["exclusiveMinimum", "exclusiveMaximum"] {
         if source.get(keyword).is_some_and(|value| !value.is_boolean()) {
-            return Err(CompileError::new(pointer, "exclusive bound must be boolean"));
+            return Err(CompileError::new(
+                pointer,
+                "exclusive bound must be boolean",
+            ));
         }
     }
-    if source.get("multipleOf").is_some_and(|value| !value.as_i64().is_some_and(|n| n > 0)) {
-        return Err(CompileError::new(pointer, "multipleOf must be positive integer"));
+    if source
+        .get("multipleOf")
+        .is_some_and(|value| !value.as_i64().is_some_and(|n| n > 0))
+    {
+        return Err(CompileError::new(
+            pointer,
+            "multipleOf must be positive integer",
+        ));
     }
     if let Some(format) = source.get("format") {
         match format.as_str() {
@@ -365,7 +407,10 @@ mod tests {
             json!({"type":"integer","minimum":0,"maximum":4,"exclusiveMaximum":4}),
             json!({"type":"boolean","enum":[true,true]}),
         ] {
-            assert!(Compiler::new(&doc).compile(&schema, "/schema").is_err(), "{schema}");
+            assert!(
+                Compiler::new(&doc).compile(&schema, "/schema").is_err(),
+                "{schema}"
+            );
         }
     }
 
@@ -376,7 +421,9 @@ mod tests {
             "Cycle":{"$ref":"#/components/schemas/Cycle"}
         }}});
         let mut compiler = Compiler::new(&doc);
-        let schema = compiler.compile(&json!({"$ref":"#/components/schemas/Name"}), "/schema").unwrap();
+        let schema = compiler
+            .compile(&json!({"$ref":"#/components/schemas/Name"}), "/schema")
+            .unwrap();
         assert!(schema.valid(&json!("abc")));
         assert!(!schema.valid(&json!("abcd")));
         for reference in [
@@ -385,7 +432,11 @@ mod tests {
             "https://example.invalid/schema",
             "../schema.yaml",
         ] {
-            assert!(compiler.compile(&json!({"$ref":reference}), "/schema").is_err());
+            assert!(
+                compiler
+                    .compile(&json!({"$ref":reference}), "/schema")
+                    .is_err()
+            );
         }
     }
 

@@ -16,8 +16,16 @@ impl Fixture {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&path).unwrap();
-        fs::write(path.join("openapi.yaml"), include_bytes!("../examples/openapi.yaml")).unwrap();
-        fs::write(path.join("firewizz.toml"), include_bytes!("../examples/firewizz.toml")).unwrap();
+        fs::write(
+            path.join("openapi.yaml"),
+            include_bytes!("../examples/openapi.yaml"),
+        )
+        .unwrap();
+        fs::write(
+            path.join("firewizz.toml"),
+            include_bytes!("../examples/firewizz.toml"),
+        )
+        .unwrap();
         Self(path)
     }
 
@@ -41,10 +49,18 @@ impl Drop for Fixture {
 fn offline_check_uses_relative_policy_and_reproducible_digest() {
     let fixture = Fixture::new();
     let first = fixture.check();
-    assert_eq!(first.status.code(), Some(0), "{}", String::from_utf8_lossy(&first.stderr));
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
     assert!(first.stderr.is_empty());
     let text = String::from_utf8(first.stdout).unwrap();
-    let digest = text.strip_prefix("policy valid: 4 operations; digest=").unwrap().trim();
+    let digest = text
+        .strip_prefix("policy valid: 4 operations; digest=")
+        .unwrap()
+        .trim();
     assert_eq!(digest.len(), 64);
     assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
     let second = fixture.check();
