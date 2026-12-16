@@ -1,6 +1,6 @@
 # Engineering plan
 
-Status: proposed baseline; no implementation milestones completed. Issues are the source of truth for acceptance and progress.
+Status: M1 implementation proposed; verification pending. No implementation milestone is marked complete. Issues are the source of truth for acceptance and progress.
 
 ## Product boundary
 

@@ -2,7 +2,7 @@
 
 A small, self-hosted API firewall written in Rust. Firewizz is designed to enforce an explicit OpenAPI request allowlist in front of a REST API. Requests that do not conform to the active policy are rejected before reaching the backend.
 
-**Status:** design and initial backlog only. No executable or security enforcement is available yet.
+**Status:** M1 CLI/build baseline; no firewall or network listener exists. Not production ready until M5 security and M6 deployment gates pass. This is a request-allowlist reverse proxy, not a general-purpose WAF.
 
 ## Goals
 
@@ -22,6 +22,32 @@ Client -> TLS terminator -> Firewizz -> private API backend
 The backend must not be reachable through a path that bypasses Firewizz. Authentication, authorization and business rules remain the backend's responsibility.
 
 The first release targets HTTP/1.1 REST traffic, OpenAPI 3.0.x and a documented JSON request subset. Unsupported policy constructs must be rejected, not silently ignored.
+
+## Development baseline
+
+The pinned Rust toolchain is also the MSRV (see rust-toolchain.toml and Cargo.toml). The first benchmark/build target is x86_64-unknown-linux-gnu; the deployment target will be decided using M5 evidence.
+
+```sh
+cargo run --locked -- --help
+cargo run --locked -- --version
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo build --release --locked --target x86_64-unknown-linux-gnu
+cargo deny check
+wc -c < target/x86_64-unknown-linux-gnu/release/firewizz
+```
+
+Install cargo-deny separately for the dependency check. CI records the stripped release executable size in its job summary. M1 baseline: 294,720 bytes for x86_64-unknown-linux-gnu with rustc 1.100.1 (CI on ubuntu-24.04, reproduced locally). Release uses LTO, one codegen unit and stripping; panic behavior remains the default until M3.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Success (help/version, or no arguments) |
+| 1 | Reserved for runtime failure |
+| 2 | Invalid CLI arguments |
+| 3 | Reserved for invalid configuration or policy |
+
+Help and version go to stdout; usage errors go to stderr. No other commands are implemented.
 
 ## Documentation
 
