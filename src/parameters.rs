@@ -78,6 +78,10 @@ struct Parameter {
 
 pub(crate) struct Parameters(Vec<Parameter>);
 
+fn visible_ascii(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
 fn unreserved(text: &str) -> bool {
     !text.is_empty()
         && text
@@ -321,7 +325,9 @@ impl Parameters {
                 },
             };
             match value {
-                Some(value) if !unreserved(value) || !parameter.schema.scalar(value) => {
+                Some(value) if (!matches!(parameter.location, Location::Header(_)) && !unreserved(value))
+                    || (matches!(parameter.location, Location::Header(_)) && !visible_ascii(value))
+                    || !parameter.schema.scalar(value) => {
                     return false;
                 }
                 None if parameter.required => return false,
