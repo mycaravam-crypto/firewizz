@@ -123,7 +123,11 @@ fn health_fails_when_listener_is_unavailable() {
     let output = invoke(&["health", "--config", config.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8(output.stderr).unwrap().contains("not ready"));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("not ready")
+    );
     std::fs::remove_dir_all(directory).unwrap();
 }
 
