@@ -33,6 +33,10 @@ OpenAPI 3.1, response validation, multipart and streaming bodies, native TLS, HT
 
 A new feature needs a concrete use case, security impact assessment, acceptance criteria and evidence that it is preferable to existing infrastructure.
 
+## Deployment usability
+
+The primary installation path is an existing Docker Compose stack: add one Firewizz service, mount two local read-only files, isolate backend networking and change the existing reverse proxy upstream. See [Docker Compose integration](docs/DOCKER-COMPOSE.md). M6 must verify image defaults and configuration so no custom wrapper is required.
+
 ## Definition of done
 
 The issue criteria pass; relevant negative and failure-path tests exist; format/lint/build/test checks pass; new dependencies and resource impact are reviewed; documentation accurately describes behavior and limitations. Security findings and unverified assumptions are explicit. No production claim until M5 and M6 are verified.
