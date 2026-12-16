@@ -34,7 +34,6 @@ Track binary size, baseline and peak RSS, CPU, throughput and latency distributi
 
 Release requires passing M1–M6 acceptance criteria, a reviewed threat model, dependency evidence and documented residual risks. These gates support functional suitability, reliability, performance efficiency, security and maintainability; they do not establish ISO certification.
 
-
 ## Stable mutation campaigns
 
 Run the deterministic-seed, time-bounded mutation tests against synthetic local policy, body and path/query fixtures:
@@ -43,4 +42,6 @@ Run the deterministic-seed, time-bounded mutation tests against synthetic local 
 FIREWIZZ_MUTATION_SECONDS=15 cargo test --release --locked --test mutation -- --ignored --nocapture --test-threads=1
 ```
 
-The dedicated workflow runs each target for at least 15 seconds of campaign wall time, records the seed and completed iteration count, and has an outer job timeout. Campaign duration is configurable from 1 to 120 seconds per target. Inputs are generated from committed fixtures and never retrieved from live traffic. These tests are supplemental stable-toolchain mutation checks, not coverage-guided fuzzing; they do not prove absence of parser defects or memory exhaustion. Full HTTP byte coverage, independent backend differential tests and resource measurements remain separate acceptance criteria. Promote any confirmed failure to a deterministic regression fixture before fixing it.
+The dedicated workflow runs each target for at least 15 seconds of campaign wall time, records the seed and completed iteration count, and has an outer job timeout. Campaign duration is configurable from 1 to 120 seconds per target (`FIREWIZZ_MUTATION_SECONDS`). Pull requests always replay seed 1; set `FIREWIZZ_MUTATION_SEED` (or the workflow's manual `seed` input) to explore a different, equally reproducible input sequence.
+
+Each campaign checks that compiling and validating never panic and that every allowed input really conforms: an allowed body satisfies the example Item schema (restated independently of the compiler), an allowed path has a canonical id from 1 to 9999 and only `verbose=true|false`, and a compiled mutant policy stays within the operation limit and decides requests without panicking. On a failure the test prints the seed, the iteration and the exact inputs. Inputs are generated from committed fixtures and never retrieved from live traffic. These tests are supplemental stable-toolchain mutation checks, not coverage-guided fuzzing; they do not prove absence of parser defects or memory exhaustion. Full HTTP byte coverage, independent backend differential tests and resource measurements remain separate acceptance criteria. Promote any confirmed failure to a deterministic regression fixture before fixing it.
