@@ -1,8 +1,9 @@
 use firewizz::config::{CheckedPolicy, DEFAULT_CONFIG, Mode};
 use firewizz::enforcement::CompiledPolicy;
 use firewizz::proxy::{Proxy, Upstream};
+use firewizz::reload;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +20,8 @@ const USAGE_ERROR: u8 = 2;
 const INVALID_POLICY: u8 = 3;
 /// Bounded wait for queued events after the listener has drained.
 const EVENT_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Bounded wait for an abandoned reload compile at exit; it holds no event sink.
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn usage_error() -> ExitCode {
     eprintln!("error: invalid arguments; see --help");
@@ -64,6 +67,7 @@ fn serve(path: &Path) -> ExitCode {
         Err(code) => return code,
     };
     let (config, policy, digest) = checked.into_parts();
+    let config = Arc::new(config);
     let Ok(upstream) = Upstream::parse(config.upstream()) else {
         eprintln!("error: invalid configuration: upstream");
         return ExitCode::from(INVALID_POLICY);
@@ -78,11 +82,15 @@ fn serve(path: &Path) -> ExitCode {
     let Ok((proxy, events)) = Proxy::new(upstream, policy, config.mode(), std::io::stdout()) else {
         return runtime_failure("cannot start event writer");
     };
-    let served = runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind(config.listen()).await?;
-        Arc::new(proxy).serve_until_signal(listener).await
-    });
-    drop(runtime);
+    let proxy = Arc::new(proxy);
+    let served = runtime.block_on(serve_with_reload(
+        Arc::clone(&proxy),
+        path.to_owned(),
+        Arc::clone(&config),
+    ));
+    // Every task holding an event sink must be gone before the final flush.
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    drop(proxy);
     if let Err(error) = served {
         return runtime_failure(&format!("cannot serve: {}", error.kind()));
     }
@@ -95,6 +103,42 @@ fn serve(path: &Path) -> ExitCode {
         }
         _ => runtime_failure("event output failed or did not flush"),
     }
+}
+
+/// SIGHUP is registered before binding, so it can never terminate a ready
+/// process. Reloading stops when serving stops.
+#[cfg(unix)]
+async fn serve_with_reload(
+    proxy: Arc<Proxy>,
+    path: PathBuf,
+    config: Arc<firewizz::config::Config>,
+) -> std::io::Result<()> {
+    let trigger = Arc::new(tokio::sync::Notify::new());
+    let hangups = reload::forward_hangups(Arc::clone(&trigger))?;
+    let listener = tokio::net::TcpListener::bind(config.listen()).await?;
+    let load = move || {
+        let candidate = reload::candidate(&path, &config);
+        if let Err(error) = &candidate {
+            eprintln!("error: policy reload rejected: {error}");
+        }
+        candidate
+    };
+    tokio::select! {
+        served = Arc::clone(&proxy).serve_until_signal(listener) => served,
+        // Neither completes; they are dropped once serving has stopped.
+        () = reload::run(trigger, proxy, load) => Ok(()),
+        () = hangups => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+async fn serve_with_reload(
+    proxy: Arc<Proxy>,
+    _path: PathBuf,
+    config: Arc<firewizz::config::Config>,
+) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind(config.listen()).await?;
+    proxy.serve_until_signal(listener).await
 }
 
 fn config_path(mut args: impl Iterator<Item = OsString>) -> Result<OsString, ExitCode> {

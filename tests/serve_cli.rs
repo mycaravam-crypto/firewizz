@@ -154,3 +154,168 @@ fn serve_enforces_policy_and_stops_on_sigterm() {
     let digest = events[0]["policy_digest"].as_str().unwrap();
     assert_eq!(digest.len(), 64);
 }
+
+/// Answers every connection with 204 and counts them.
+#[cfg(unix)]
+fn backend() -> (SocketAddr, std::sync::Arc<AtomicU64>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let accepted = std::sync::Arc::new(AtomicU64::new(0));
+    let count = std::sync::Arc::clone(&accepted);
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            count.fetch_add(1, Ordering::SeqCst);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0; 1];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        }
+    });
+    (address, accepted)
+}
+
+#[cfg(unix)]
+fn status(listen: SocketAddr, request: &[u8]) -> String {
+    let mut client = TcpStream::connect(listen).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client.write_all(request).unwrap();
+    let mut response = Vec::new();
+    let _ = client.read_to_end(&mut response);
+    String::from_utf8_lossy(&response[..12.min(response.len())]).into_owned()
+}
+
+#[cfg(unix)]
+fn signal(child: &Child, name: &str) {
+    let pid = child.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args([name, &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+/// Replace a file the way deployment docs recommend: write, then rename.
+#[cfg(unix)]
+fn replace(path: &std::path::Path, contents: &str) {
+    let staged = path.with_extension("staged");
+    fs::write(&staged, contents).unwrap();
+    fs::rename(staged, path).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn sighup_reloads_a_valid_policy_and_keeps_serving_on_rejection() {
+    use std::io::BufRead;
+    use std::sync::mpsc;
+
+    let (upstream, accepted) = backend();
+    let listen = free_port();
+    let fixture = Fixture::new(listen, upstream);
+    let mut child = fixture.command().spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (lines, events) = mpsc::channel();
+    thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if lines.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    let mut seen = Vec::new();
+    let mut wait_for = |kind: &str| -> serde_json::Value {
+        loop {
+            let event = events
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("no {kind} event"));
+            seen.push(event.clone());
+            if event["kind"] == kind {
+                return event;
+            }
+        }
+    };
+    let ready = wait_for("ready");
+    let initial = ready["policy_digest"].as_str().unwrap().to_owned();
+
+    let delete = b"DELETE /api/items/7 HTTP/1.1\r\nHost: public.test\r\n\r\n";
+    let health = b"GET /api/health HTTP/1.1\r\nHost: public.test\r\n\r\n";
+    assert_eq!(status(listen, delete), "HTTP/1.1 204");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    // A valid policy without the DELETE operation is activated on SIGHUP.
+    let spec = include_str!("../examples/openapi.yaml");
+    let without_delete = spec.replace(
+        "    delete:\n      responses:\n        \"204\":\n          description: Deleted\n",
+        "",
+    );
+    replace(&fixture.0.join("openapi.yaml"), &without_delete);
+    signal(&child, "-HUP");
+    let reloaded = wait_for("policy_reloaded");
+    assert_eq!(reloaded["previous_digest"], initial.as_str());
+    assert_eq!(reloaded["operations"], 3);
+    let active = reloaded["policy_digest"].as_str().unwrap().to_owned();
+    assert_ne!(active, initial);
+    assert_eq!(status(listen, delete), "HTTP/1.1 404");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1, "no upstream connection");
+
+    // An invalid policy is rejected; the reloaded policy stays in force.
+    replace(&fixture.0.join("openapi.yaml"), "openapi: 3.1.0\n");
+    signal(&child, "-HUP");
+    let rejected = wait_for("policy_reload_rejected");
+    assert_eq!(rejected["reason"], "invalid_policy");
+    assert_eq!(rejected["policy_digest"], active.as_str());
+
+    // A startup setting change is rejected even with a valid policy.
+    replace(&fixture.0.join("openapi.yaml"), spec);
+    let config = fs::read_to_string(fixture.0.join("firewizz.toml")).unwrap();
+    replace(
+        &fixture.0.join("firewizz.toml"),
+        &format!("{config}mode = \"observe\"\n"),
+    );
+    signal(&child, "-HUP");
+    let rejected = wait_for("policy_reload_rejected");
+    assert_eq!(rejected["reason"], "restart_required");
+
+    assert_eq!(status(listen, delete), "HTTP/1.1 404");
+    assert_eq!(status(listen, health), "HTTP/1.1 204");
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+
+    signal(&child, "-TERM");
+    wait_for("shutdown");
+    wait_for("dropped_events");
+    let output = wait_for_output(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("policy reload rejected: invalid policy"));
+    assert!(stderr.contains("policy reload rejected: listen, upstream or mode changed"));
+
+    let requests: Vec<_> = seen
+        .iter()
+        .filter(|e| e["kind"] == "request")
+        .map(|e| {
+            (
+                e["reason"].as_str().unwrap(),
+                e["policy_digest"] == initial.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            ("allowed", true),
+            ("method_not_allowed", false),
+            ("method_not_allowed", false),
+            ("allowed", false),
+        ]
+    );
+    assert!(seen.iter().all(|e| e["mode"] == "enforce"));
+}

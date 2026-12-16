@@ -111,6 +111,12 @@ impl Config {
         Path::new(&self.policy)
     }
 
+    /// Listener, upstream and mode take effect only at startup; a reload may
+    /// change only the policy.
+    pub fn same_startup_settings(&self, other: &Self) -> bool {
+        self.listen == other.listen && self.upstream == other.upstream && self.mode == other.mode
+    }
+
     fn digest(&self, spec: &[u8]) -> [u8; 32] {
         let listen = self.listen.to_string();
         let mut hash = Sha256::new();
@@ -273,5 +279,20 @@ policy = "openapi.yaml"
         assert_ne!(config.digest(b"a"), config.digest(b"b"));
         assert_ne!(config.digest(b"a"), observe.digest(b"a"));
         assert_eq!(observe.mode(), Mode::Observe);
+    }
+
+    #[test]
+    fn only_the_policy_path_may_differ_without_restart() {
+        let config = Config::parse(VALID.as_bytes()).unwrap();
+        let moved = Config::parse(VALID.replace("openapi.yaml", "v2.yaml").as_bytes()).unwrap();
+        assert!(config.same_startup_settings(&moved));
+        for changed in [
+            VALID.replace("0.0.0.0:8080", "0.0.0.0:8081"),
+            VALID.replace("http://API:8080", "http://other:8080"),
+            format!("{VALID}\nmode = 'observe'"),
+        ] {
+            let changed = Config::parse(changed.as_bytes()).unwrap();
+            assert!(!config.same_startup_settings(&changed));
+        }
     }
 }
