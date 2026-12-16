@@ -41,7 +41,7 @@ Blocking is the default. M3 defines transport limits. Do not include secrets in 
 
 ### 2. Extend compose.yaml
 
-Illustrative fragment, not a standalone Compose file. Merge with existing service definitions, retaining their image, environment, storage and required private networks. Set FIREWIZZ_IMAGE to a verified release image (prefer a digest) once one exists.
+Illustrative fragment, not a standalone Compose file. Merge with existing service definitions, retaining their image, environment, storage and required private networks. Set FIREWIZZ_IMAGE to the digest reference from the [release notes](https://github.com/mycaravam-crypto/firewizz/releases), for example `ghcr.io/mycaravam-crypto/firewizz@sha256:…`. Releases before 1.0.0 are development pre-releases.
 
 ```yaml
 services:
@@ -101,9 +101,9 @@ Preserve the path and query; include any exact /api route if your application us
 
 ### 4. Validate and start (after M6)
 
-- Set FIREWIZZ_IMAGE in the Compose environment to a verified release.
+- Set FIREWIZZ_IMAGE in the Compose environment to the digest reference of a release.
 - Run `docker compose config --quiet`.
-- Run the offline policy check with the same mounted files: `docker compose run --rm --no-deps firewizz check` (the M6 image must verify the entrypoint and default config path). Before the image exists, use `cargo run --locked -- check --config examples/firewizz.toml` locally.
+- Run the offline policy check with the same mounted files: `docker compose run --rm --no-deps firewizz check`. The release image's entrypoint and default config path make this work without a command override.
 - Run `docker compose up -d` and inspect `docker compose logs firewizz`.
 - Wait for `docker compose ps` to report Firewizz as healthy. The image healthcheck runs `firewizz health`, which validates the mounted config and performs a 500 ms TCP connect to the configured listener (mapping wildcard addresses to loopback). It does not read the policy: `serve` binds only after the policy validates, and a policy edit that a reload rejected leaves the running server healthy on its active policy. It does not check the backend either. The probe opens no HTTP/admin endpoint and requires no shell. The reverse proxy uses `depends_on: condition: service_healthy`.
 - Send known valid and invalid requests via the existing TLS endpoint; verify denied requests never reach the backend. Verify application authorization and absence of direct backend exposure.

@@ -1,6 +1,8 @@
 # Local integration fixture only; runs the real serve command and policy.
 services:
   firewizz:
+    # The release workflow tests the exact image before publishing it.
+    image: ${FIREWIZZ_IMAGE:-firewizz:smoke}
     build:
       context: ..
     volumes:

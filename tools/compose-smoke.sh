@@ -19,7 +19,12 @@ cleanup() {
 }
 trap cleanup EXIT
 docker compose config --quiet
-docker compose build firewizz
+if [[ -n "${FIREWIZZ_IMAGE:-}" ]]; then
+  # Test the supplied release image as-is; do not rebuild it from this checkout.
+  docker image inspect "$FIREWIZZ_IMAGE" >/dev/null
+else
+  docker compose build firewizz
+fi
 docker compose run --rm --no-deps firewizz check
 docker compose up -d
 for _ in $(seq 1 30); do

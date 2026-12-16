@@ -21,9 +21,10 @@ jobs:
   publish:
     needs: gates
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: write
+      packages: write
     env:
       TAG: ${{ github.ref_name }}
       TARGET: x86_64-unknown-linux-gnu
@@ -56,27 +57,84 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: bash tools/package-release.sh "$VERSION" "$TARGET"
+      - name: Build image from the packaged binary
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image="$repository:$VERSION"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          # Published version tags are immutable. Do not overwrite an existing image.
+          if docker manifest inspect "$image" >/dev/null 2>&1; then
+            echo "::error::$image already exists"
+            exit 1
+          fi
+          context="$RUNNER_TEMP/image"
+          mkdir -p "$context"
+          tar -xzf "dist/firewizz-$VERSION-$TARGET.tar.gz" -C "$context" --strip-components=1
+          docker build --file release.Dockerfile \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --tag "$image" "$context"
+          reported="$(docker run --rm "$image" --version)"
+          if [[ "$reported" != "firewizz $VERSION" ]]; then
+            echo "::error::image reports '$reported', expected 'firewizz $VERSION'"
+            exit 1
+          fi
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: Compose smoke test with the release image
+        env:
+          FIREWIZZ_IMAGE: ${{ steps.image.outputs.image }}
+        run: bash tools/compose-smoke.sh
+      - name: Push image
+        id: push
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          REPOSITORY: ${{ steps.image.outputs.repository }}
+        run: |
+          docker push "$IMAGE"
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"
+          if [[ "$digest" != "$REPOSITORY@sha256:"* ]]; then
+            echo "::error::unexpected image digest reference '$digest'"
+            exit 1
+          fi
+          echo "reference=$digest" >> "$GITHUB_OUTPUT"
+          docker logout ghcr.io
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          IMAGE_REFERENCE: ${{ steps.push.outputs.reference }}
         run: |
           flags=()
           if [[ "$PRERELEASE" == true ]]; then
             flags+=(--prerelease)
           fi
+          # Generate notes first, then append the immutable image digest.
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$TAG" --jq .body > "$RUNNER_TEMP/release-notes.md"
+          {
+            echo
+            echo "Container image: `$IMAGE_REFERENCE`"
+          } >> "$RUNNER_TEMP/release-notes.md"
           # Fails if the release already exists: published versions are immutable.
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Firewizz $VERSION" \
-            --generate-notes \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
             "${flags[@]}"
           {
             echo "### Firewizz $VERSION"
             echo
             echo "Pre-release: $PRERELEASE"
+            echo
+            echo "Image: `$IMAGE_REFERENCE`"
             echo
             echo '```'
             cat dist/SHA256SUMS
