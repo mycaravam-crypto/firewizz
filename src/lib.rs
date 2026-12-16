@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod enforcement;
 pub mod event;
 pub mod gate;
 mod head;
