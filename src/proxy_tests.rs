@@ -474,7 +474,6 @@ async fn stalled_response_is_interrupted_and_logged() {
     stalled.abort();
 }
 
-
 #[tokio::test]
 async fn saturated_connections_are_bounded_and_admission_recovers() {
     let backend = Backend::start().await;
@@ -524,7 +523,10 @@ async fn shutdown_aborts_incomplete_requests_at_drain_deadline() {
     };
     let proxy = Running::start(backend.address, Mode::Enforce, limits).await;
     let mut socket = TcpStream::connect(proxy.address).await.unwrap();
-    socket.write_all(b"GET /items/a HTTP/1.1\r\n").await.unwrap();
+    socket
+        .write_all(b"GET /items/a HTTP/1.1\r\n")
+        .await
+        .unwrap();
     let started = Instant::now();
     let events = proxy.stop().await;
     assert!(started.elapsed() < Duration::from_secs(2));
