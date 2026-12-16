@@ -4,8 +4,7 @@ use crate::gate::{ApiMethod, Reason};
 use crate::route::match_route;
 use bytes::{Bytes, BytesMut};
 use http::header::{
-    CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, EXPECT, HOST, TRAILER, TRANSFER_ENCODING,
-    UPGRADE,
+    CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, EXPECT, HOST, TRAILER, TRANSFER_ENCODING, UPGRADE,
 };
 use http::uri::Authority;
 use http::{HeaderMap, HeaderName, HeaderValue, Request, Uri, Version};
@@ -39,7 +38,10 @@ impl Upstream {
         {
             return Err(invalid());
         }
-        let port = authority.port_u16().filter(|port| *port != 0).ok_or_else(invalid)?;
+        let port = authority
+            .port_u16()
+            .filter(|port| *port != 0)
+            .ok_or_else(invalid)?;
         Ok(Self { authority, port })
     }
 }
@@ -98,10 +100,7 @@ fn check_target(request: &Request<Incoming>) -> Result<(), Reason> {
     Ok(())
 }
 
-fn one_header<'a>(
-    headers: &'a HeaderMap,
-    name: HeaderName,
-) -> Result<Option<&'a HeaderValue>, Reason> {
+fn one_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&HeaderValue>, Reason> {
     let all = headers.get_all(name);
     let mut values = all.iter();
     let first = values.next();
@@ -331,11 +330,17 @@ mod tests {
         headers.append(CONTENT_LENGTH, HeaderValue::from_static("8"));
         assert_eq!(check_headers(&headers, limits), Err(Reason::InvalidFraming));
         headers.insert(CONTENT_LENGTH, HeaderValue::from_static("9"));
-        assert_eq!(check_headers(&headers, limits), Err(Reason::RequestTooLarge));
+        assert_eq!(
+            check_headers(&headers, limits),
+            Err(Reason::RequestTooLarge)
+        );
         headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
         assert_eq!(check_headers(&headers, limits), Err(Reason::InvalidFraming));
         headers.remove(CONTENT_LENGTH);
         headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-        assert_eq!(check_headers(&headers, limits), Err(Reason::UnsupportedEncoding));
+        assert_eq!(
+            check_headers(&headers, limits),
+            Err(Reason::UnsupportedEncoding)
+        );
     }
 }

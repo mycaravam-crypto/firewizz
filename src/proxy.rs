@@ -201,12 +201,9 @@ impl Proxy {
         };
         let deadline = started + self.limits.request_timeout;
         let body_deadline = deadline.min(started + self.limits.body_timeout);
-        let prepared = timeout_at(
-            body_deadline,
-            prepare(request, &self.upstream, self.limits),
-        )
-        .await
-        .unwrap_or(Err(Reason::RequestTimeout));
+        let prepared = timeout_at(body_deadline, prepare(request, &self.upstream, self.limits))
+            .await
+            .unwrap_or(Err(Reason::RequestTimeout));
         let request = match prepared {
             Ok(request) => request,
             Err(reason) => {
@@ -234,12 +231,7 @@ impl Proxy {
         }
         if assessment.action == Action::Block {
             let response = rejection(assessment.reason);
-            self.record(
-                context,
-                assessment,
-                response.status(),
-                None,
-            );
+            self.record(context, assessment, response.status(), None);
             return response;
         }
 
@@ -247,12 +239,7 @@ impl Proxy {
             Ok(response) => (response, None),
             Err(reason) => (rejection(reason), Some(reason)),
         };
-        self.record(
-            context,
-            assessment,
-            response.status(),
-            failure,
-        );
+        self.record(context, assessment, response.status(), failure);
         response
     }
 

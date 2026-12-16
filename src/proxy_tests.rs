@@ -47,11 +47,18 @@ impl RequestPolicy for FixturePolicy {
             operation: Some(operation),
             reason,
         };
-        if request.uri().query().is_some_and(|query| query != "limit=1") {
+        if request
+            .uri()
+            .query()
+            .is_some_and(|query| query != "limit=1")
+        {
             return deny(PolicyRejection::InvalidParameter);
         }
         if request.method() == Method::POST {
-            if request.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok())
+            if request
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
                 != Some("application/json")
             {
                 return deny(PolicyRejection::InvalidMediaType);
@@ -249,7 +256,10 @@ async fn valid_request_preserves_target_and_removes_untrusted_transport_headers(
         let seen = &requests[0];
         assert_eq!(seen.method, Method::GET);
         assert_eq!(seen.target, "/items/sensitive-id?limit=1");
-        assert_eq!(seen.headers["host"].to_str().unwrap(), backend.address.to_string());
+        assert_eq!(
+            seen.headers["host"].to_str().unwrap(),
+            backend.address.to_string()
+        );
         assert_eq!(seen.headers["authorization"], "secret-token");
         for name in ["forwarded", "x-forwarded-host", "x-transient"] {
             assert!(!seen.headers.contains_key(name), "{name}");
@@ -283,7 +293,10 @@ async fn chunked_body_is_completely_validated_and_reframed() {
         let requests = backend.requests.lock().unwrap();
         let seen = &requests[0];
         assert_eq!(seen.body.as_ref(), body.as_bytes());
-        assert_eq!(seen.headers["content-length"].to_str().unwrap(), body.len().to_string());
+        assert_eq!(
+            seen.headers["content-length"].to_str().unwrap(),
+            body.len().to_string()
+        );
         assert!(!seen.headers.contains_key("transfer-encoding"));
     }
     proxy.stop().await;
@@ -295,11 +308,20 @@ async fn denied_requests_never_open_an_upstream_connection() {
     let proxy = Running::start(backend.address, Mode::Enforce, Limits::default()).await;
     let cases: &[(&[u8], u16)] = &[
         (b"GET /unknown HTTP/1.1\r\nHost: public.test\r\n\r\n", 404),
-        (b"GET /items/a?extra=1 HTTP/1.1\r\nHost: public.test\r\n\r\n", 400),
+        (
+            b"GET /items/a?extra=1 HTTP/1.1\r\nHost: public.test\r\n\r\n",
+            400,
+        ),
         (b"TRACE /items/a HTTP/1.1\r\nHost: public.test\r\n\r\n", 400),
-        (b"GET http://public.test/items/a HTTP/1.1\r\nHost: public.test\r\n\r\n", 400),
+        (
+            b"GET http://public.test/items/a HTTP/1.1\r\nHost: public.test\r\n\r\n",
+            400,
+        ),
         (b"GET /items/%2F HTTP/1.1\r\nHost: public.test\r\n\r\n", 400),
-        (b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nContent-Encoding: gzip\r\n\r\n", 415),
+        (
+            b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nContent-Encoding: gzip\r\n\r\n",
+            415,
+        ),
     ];
     for (request, status) in cases {
         assert_status(&exchange(proxy.address, request).await, *status);
@@ -362,12 +384,16 @@ async fn observe_mode_forwards_only_well_formed_body_schema_violations() {
     assert_eq!(backend.accepted(), 1);
     let events = proxy.stop().await;
     assert!(events.iter().all(|e| e["mode"] == "observe"));
-    assert!(events.iter().any(|e| {
-        e["decision"] == "would_block" && e["reason"] == "body_schema_violation"
-    }));
-    assert!(events.iter().any(|e| {
-        e["decision"] == "block" && e["reason"] == "invalid_json"
-    }));
+    assert!(
+        events
+            .iter()
+            .any(|e| { e["decision"] == "would_block" && e["reason"] == "body_schema_violation" })
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| { e["decision"] == "block" && e["reason"] == "invalid_json" })
+    );
 }
 
 #[tokio::test]
@@ -410,9 +436,11 @@ async fn upstream_failure_returns_generic_bad_gateway() {
     assert_status(&response, 502);
     close.await.unwrap();
     let events = proxy.stop().await;
-    assert!(events.iter().any(|e| {
-        e["decision"] == "allow" && e["upstream_failure"] == "upstream_unavailable"
-    }));
+    assert!(
+        events.iter().any(|e| {
+            e["decision"] == "allow" && e["upstream_failure"] == "upstream_unavailable"
+        })
+    );
 }
 
 #[tokio::test]

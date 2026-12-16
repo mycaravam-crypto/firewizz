@@ -72,7 +72,8 @@ fn inspect(bytes: &[u8], header_count: usize) -> Result<bool, Reason> {
     if !head.ends_with(b"\r\n\r\n")
         || head.starts_with(b"\r\n")
         || head.split(|byte| *byte == b'\n').skip(1).any(|line| {
-            line.first().is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+            line.first()
+                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
         })
         || head.iter().enumerate().any(|(index, byte)| match *byte {
             b'\n' => index == 0 || head[index - 1] != b'\r',

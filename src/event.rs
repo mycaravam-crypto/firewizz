@@ -112,7 +112,10 @@ impl EventSink {
         capacity: usize,
     ) -> io::Result<(Self, EventWorker)> {
         if !(1..=4096).contains(&capacity) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "event capacity"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "event capacity",
+            ));
         }
         let (sender, receiver) = mpsc::sync_channel(capacity);
         let (done_sender, done) = mpsc::sync_channel(1);
@@ -179,7 +182,8 @@ fn write_events(
         match receiver.recv_timeout(wait) {
             Ok(queued) => {
                 if counters.failed.load(Ordering::Acquire)
-                    || write_event(&mut writer, mode, digest, queued.timestamp, queued.details).is_err()
+                    || write_event(&mut writer, mode, digest, queued.timestamp, queued.details)
+                        .is_err()
                 {
                     counters.failed.store(true, Ordering::Release);
                     counters.dropped.fetch_add(1, Ordering::Relaxed);
@@ -270,10 +274,7 @@ mod tests {
 
     #[test]
     fn timestamp_is_utc_and_handles_leap_day() {
-        assert_eq!(
-            utc_timestamp(UNIX_EPOCH),
-            "1970-01-01T00:00:00.000Z"
-        );
+        assert_eq!(utc_timestamp(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
         assert_eq!(
             utc_timestamp(UNIX_EPOCH + Duration::from_millis(1_709_164_800_123)),
             "2024-02-29T00:00:00.123Z"
