@@ -56,6 +56,11 @@ struct Event {
     details: Details,
 }
 
+struct Queued {
+    timestamp: SystemTime,
+    details: Details,
+}
+
 #[derive(Default)]
 struct Counters {
     dropped: AtomicU64,
@@ -79,7 +84,7 @@ impl Counters {
 
 #[derive(Clone)]
 pub(crate) struct EventSink {
-    sender: SyncSender<Details>,
+    sender: SyncSender<Queued>,
     counters: Arc<Counters>,
 }
 
@@ -127,7 +132,11 @@ impl EventSink {
     }
 
     pub(crate) fn emit(&self, details: Details) {
-        if self.counters.failed.load(Ordering::Acquire) || self.sender.try_send(details).is_err() {
+        let queued = Queued {
+            timestamp: SystemTime::now(),
+            details,
+        };
+        if self.counters.failed.load(Ordering::Acquire) || self.sender.try_send(queued).is_err() {
             self.counters.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -141,11 +150,12 @@ fn write_event(
     writer: &mut impl Write,
     mode: Mode,
     digest: PolicyDigest,
+    timestamp: SystemTime,
     details: Details,
 ) -> io::Result<()> {
     let event = Event {
         schema_version: 1,
-        timestamp: utc_timestamp(SystemTime::now()),
+        timestamp: utc_timestamp(timestamp),
         mode,
         policy_digest: digest.hex(),
         details,
@@ -157,7 +167,7 @@ fn write_event(
 
 fn write_events(
     mut writer: impl Write,
-    receiver: Receiver<Details>,
+    receiver: Receiver<Queued>,
     mode: Mode,
     digest: PolicyDigest,
     counters: &Counters,
@@ -167,9 +177,9 @@ fn write_events(
     loop {
         let wait = next_report.saturating_duration_since(Instant::now());
         match receiver.recv_timeout(wait) {
-            Ok(details) => {
+            Ok(queued) => {
                 if counters.failed.load(Ordering::Acquire)
-                    || write_event(&mut writer, mode, digest, details).is_err()
+                    || write_event(&mut writer, mode, digest, queued.timestamp, queued.details).is_err()
                 {
                     counters.failed.store(true, Ordering::Release);
                     counters.dropped.fetch_add(1, Ordering::Relaxed);
@@ -186,6 +196,7 @@ fn write_events(
                     &mut writer,
                     mode,
                     digest,
+                    SystemTime::now(),
                     Details::DroppedEvents {
                         total: stats.dropped,
                         writer_failed: false,
@@ -207,6 +218,7 @@ fn write_events(
         &mut writer,
         mode,
         digest,
+        SystemTime::now(),
         Details::DroppedEvents {
             total: stats.dropped,
             writer_failed: false,
