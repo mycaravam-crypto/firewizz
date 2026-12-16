@@ -1,0 +1,271 @@
+//! Scalar path, query and header parameter compilation and validation.
+use crate::schema::{CompileError, Compiler, Kind, Schema, child, keys, object, string};
+use http::{HeaderMap, HeaderName};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+const MAX_PARAMETERS: usize = 32;
+const MAX_QUERY_BYTES: usize = 2048;
+
+// Transport and backend authentication fields are outside the application
+// parameter contract. M3 validates framing, removes forwarding metadata,
+// and rewrites Host before invoking the policy.
+const INFRASTRUCTURE: &[&str] = &[
+    "host",
+    "content-length",
+    "content-type",
+    "authorization",
+    "cookie",
+    "accept",
+    "accept-encoding",
+    "user-agent",
+];
+
+#[derive(PartialEq, Eq)]
+enum Location {
+    Path(usize),
+    Query,
+    Header(HeaderName),
+}
+
+struct Parameter {
+    name: String,
+    location: Location,
+    required: bool,
+    schema: Schema,
+}
+
+pub(crate) struct Parameters(Vec<Parameter>);
+
+fn unreserved(text: &str) -> bool {
+    !text.is_empty()
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
+        })
+}
+
+fn query_values(query: Option<&str>) -> Option<BTreeMap<&str, &str>> {
+    let mut values = BTreeMap::new();
+    if let Some(query) = query {
+        if query.len() > MAX_QUERY_BYTES || query.is_empty() {
+            return None;
+        }
+        for pair in query.split('&') {
+            let (name, value) = pair.split_once('=')?;
+            if !unreserved(name)
+                || !unreserved(value)
+                || values.len() >= MAX_PARAMETERS
+                || values.insert(name, value).is_some()
+            {
+                return None;
+            }
+        }
+    }
+    Some(values)
+}
+
+impl Parameters {
+    pub(crate) fn compile(
+        compiler: &mut Compiler<'_>,
+        template: &str,
+        sources: [(&str, Option<&Value>); 2],
+    ) -> Result<Self, CompileError> {
+        let template_parts: Vec<_> = template.split('/').collect();
+        let mut parameters: Vec<Parameter> = Vec::new();
+        for (pointer, value) in sources {
+            let Some(value) = value else { continue };
+            let list = value
+                .as_array()
+                .ok_or_else(|| CompileError::new(pointer, "expected parameter array"))?;
+            for (index, value) in list.iter().enumerate() {
+                let pointer = child(pointer, &index.to_string());
+                if parameters.len() >= MAX_PARAMETERS {
+                    return Err(CompileError::new(&pointer, "parameter limit"));
+                }
+                let source = object(value, &pointer)?;
+                keys(
+                    source,
+                    &[
+                        "name",
+                        "in",
+                        "description",
+                        "required",
+                        "deprecated",
+                        "allowEmptyValue",
+                        "allowReserved",
+                        "style",
+                        "explode",
+                        "schema",
+                        "example",
+                        "examples",
+                    ],
+                    &pointer,
+                )?;
+                let name = string(source, "name", &pointer)?;
+                if !unreserved(name) {
+                    return Err(CompileError::new(&pointer, "unsupported parameter name"));
+                }
+                let required = source
+                    .get("required")
+                    .map_or(Some(false), Value::as_bool)
+                    .ok_or_else(|| CompileError::new(&pointer, "required must be boolean"))?;
+                let (location, style, explode) = match string(source, "in", &pointer)? {
+                    "path" => {
+                        let marker = format!("{{{name}}}");
+                        let index = template_parts
+                            .iter()
+                            .position(|part| *part == marker.as_str())
+                            .filter(|_| required)
+                            .ok_or_else(|| CompileError::new(&pointer, "path parameter must match template and be required"))?;
+                        (Location::Path(index), "simple", false)
+                    }
+                    "query" => (Location::Query, "form", true),
+                    "header" => {
+                        let header = HeaderName::from_bytes(name.as_bytes())
+                            .map_err(|_| CompileError::new(&pointer, "invalid header name"))?;
+                        if INFRASTRUCTURE.contains(&header.as_str())
+                            || matches!(header.as_str(), "connection" | "transfer-encoding" | "upgrade" | "trailer" | "expect" | "forwarded" | "x-real-ip")
+                            || header.as_str().starts_with("x-forwarded-")
+                        {
+                            return Err(CompileError::new(&pointer, "reserved infrastructure header"));
+                        }
+                        (Location::Header(header), "simple", false)
+                    }
+                    _ => return Err(CompileError::new(&pointer, "unsupported parameter location")),
+                };
+                if source.get("style").is_some_and(|value| value.as_str() != Some(style))
+                    || source.get("explode").is_some_and(|value| value.as_bool() != Some(explode))
+                    || ["allowEmptyValue", "allowReserved"].iter().any(|key| {
+                        source.get(*key).is_some_and(|value| value.as_bool() != Some(false))
+                    })
+                {
+                    return Err(CompileError::new(&pointer, "unsupported parameter serialization"));
+                }
+                if parameters.iter().any(|parameter| {
+                    parameter.location == location
+                        && (matches!(location, Location::Path(_) | Location::Header(_))
+                            || parameter.name == name)
+                }) {
+                    return Err(CompileError::new(&pointer, "duplicate parameter declaration"));
+                }
+                let schema_value = source
+                    .get("schema")
+                    .ok_or_else(|| CompileError::new(&pointer, "parameter schema required"))?;
+                let schema = compiler.compile(schema_value, &child(&pointer, "schema"))?;
+                if !matches!(schema.kind, Kind::String | Kind::Integer | Kind::Boolean) {
+                    return Err(CompileError::new(&pointer, "only scalar parameters supported"));
+                }
+                parameters.push(Parameter {
+                    name: name.to_owned(),
+                    location,
+                    required,
+                    schema,
+                });
+            }
+        }
+        for (index, part) in template_parts.iter().enumerate() {
+            if part.starts_with('{')
+                && !parameters.iter().any(|parameter| parameter.location == Location::Path(index))
+            {
+                return Err(CompileError::new(sources[1].0, "missing path parameter declaration"));
+            }
+        }
+        Ok(Self(parameters))
+    }
+
+    pub(crate) fn valid(&self, path: &str, query: Option<&str>, headers: &HeaderMap) -> bool {
+        let Some(query) = query_values(query) else {
+            return false;
+        };
+        let path: Vec<_> = path.split('/').collect();
+        if query.keys().any(|name| {
+            !self.0.iter().any(|parameter| {
+                parameter.location == Location::Query && parameter.name.as_str() == *name
+            })
+        }) {
+            return false;
+        }
+        if headers.len() > 64 {
+            return false;
+        }
+        for name in headers.keys() {
+            if headers.get_all(name).iter().count() != 1
+                || (!INFRASTRUCTURE.contains(&name.as_str())
+                    && !self.0.iter().any(|parameter| {
+                        matches!(&parameter.location, Location::Header(header) if header == name)
+                    }))
+            {
+                return false;
+            }
+        }
+        for parameter in &self.0 {
+            let value = match &parameter.location {
+                Location::Path(index) => path.get(*index).copied(),
+                Location::Query => query.get(parameter.name.as_str()).copied(),
+                Location::Header(name) => match headers.get(name) {
+                    Some(value) => match value.to_str() {
+                        Ok(value) => Some(value),
+                        Err(_) => return false,
+                    },
+                    None => None,
+                },
+            };
+            match value {
+                Some(value) if !unreserved(value) || !parameter.schema.scalar(value) => {
+                    return false;
+                }
+                None if parameter.required => return false,
+                _ => {}
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::HeaderValue;
+    use serde_json::json;
+
+    #[test]
+    fn scalar_parameters_are_required_typed_and_bounded() {
+        let doc = json!({});
+        let value = json!([
+            {"name":"id","in":"path","required":true,"schema":{"type":"integer","minimum":1,"maximum":99}},
+            {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":10}},
+            {"name":"X-Tenant","in":"header","required":true,"schema":{"type":"string","maxLength":8}}
+        ]);
+        let params = Parameters::compile(
+            &mut Compiler::new(&doc),
+            "/items/{id}",
+            [("/path", None), ("/op", Some(&value))],
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-tenant", HeaderValue::from_static("alpha"));
+        assert!(params.valid("/items/1", Some("limit=10"), &headers));
+        for query in ["limit=0", "limit=11", "limit=01", "limit=1&limit=2", "limit=%31", "limit=1&extra=2", "limit=", "limit=+1", ""] {
+            assert!(!params.valid("/items/1", Some(query), &headers), "{query}");
+        }
+        assert!(!params.valid("/items/100", None, &headers));
+        headers.append("x-tenant", HeaderValue::from_static("beta"));
+        assert!(!params.valid("/items/1", None, &headers));
+        headers.remove("x-tenant");
+        assert!(!params.valid("/items/1", None, &headers));
+    }
+
+    #[test]
+    fn unsupported_declarations_fail_at_compile_time() {
+        let doc = json!({});
+        for value in [
+            json!([{"name":"id","in":"path","schema":{"type":"string","maxLength":5}}]),
+            json!([{"name":"id","in":"query","style":"deepObject","schema":{"type":"string","maxLength":5}}]),
+            json!([{"name":"host","in":"header","schema":{"type":"string","maxLength":5}}]),
+            json!([{"name":"id","in":"cookie","schema":{"type":"string","maxLength":5}}]),
+        ] {
+            assert!(Parameters::compile(&mut Compiler::new(&doc), "/items/{id}", [("/path", None), ("/op", Some(&value))]).is_err());
+        }
+        assert!(Parameters::compile(&mut Compiler::new(&doc), "/items/{id}", [("/path", None), ("/op", None)]).is_err());
+    }
+}
