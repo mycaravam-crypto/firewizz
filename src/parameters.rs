@@ -66,6 +66,7 @@ enum Location {
     Path(usize),
     Query,
     Header(HeaderName),
+    Cookie,
 }
 
 struct Parameter {
@@ -82,6 +83,21 @@ fn unreserved(text: &str) -> bool {
         && text
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
+}
+
+fn cookie_values(header: Option<&http::HeaderValue>) -> Option<BTreeMap<&str, &str>> {
+    let mut values = BTreeMap::new();
+    let Some(header) = header else { return Some(values) };
+    let header = header.to_str().ok()?;
+    if header.len() > 4096 || header.is_empty() { return None; }
+    for pair in header.split(';') {
+        let pair = pair.strip_prefix(' ').unwrap_or(pair);
+        let (name, value) = pair.split_once('=')?;
+        if !unreserved(name) || !unreserved(value) || values.len() >= MAX_PARAMETERS || values.insert(name, value).is_some() {
+            return None;
+        }
+    }
+    Some(values)
 }
 
 fn query_values(query: Option<&str>) -> Option<BTreeMap<&str, &str>> {
@@ -165,6 +181,7 @@ impl Parameters {
                         (Location::Path(index), "simple", false)
                     }
                     "query" => (Location::Query, "form", true),
+                    "cookie" => (Location::Cookie, "form", true),
                     "header" => {
                         let header = HeaderName::from_bytes(name.as_bytes())
                             .map_err(|_| CompileError::new(&pointer, "invalid header name"))?;
@@ -255,6 +272,12 @@ impl Parameters {
         Ok(Self(parameters))
     }
 
+    pub(crate) fn cookie_names(&self) -> Vec<String> {
+        self.0.iter().filter_map(|parameter| {
+            matches!(parameter.location, Location::Cookie).then(|| parameter.name.clone())
+        }).collect()
+    }
+
     pub(crate) fn valid(&self, path: &str, query: Option<&str>, headers: &HeaderMap) -> bool {
         let Some(query) = query_values(query) else {
             return false;
@@ -291,6 +314,10 @@ impl Parameters {
                         Err(_) => return false,
                     },
                     None => None,
+                },
+                Location::Cookie => match cookie_values(headers.get("cookie")) {
+                    Some(values) => values.get(parameter.name.as_str()).copied(),
+                    None => return false,
                 },
             };
             match value {
@@ -400,13 +427,36 @@ mod tests {
     }
 
     #[test]
+    fn cookie_parameters_are_schema_checked_and_required() {
+        let doc = json!({});
+        let value = json!([
+            {"name":"session","in":"cookie","required":true,"schema":{"type":"string","maxLength":16}},
+            {"name":"theme","in":"cookie","schema":{"type":"string","enum":["dark","light"]}}
+        ]);
+        let params = Parameters::compile(
+            &mut Compiler::new(&doc),
+            "/items",
+            [("/path", None), ("/op", Some(&value))],
+        ).unwrap();
+        assert_eq!(params.cookie_names(), vec!["session", "theme"]);
+        let mut headers = HeaderMap::new();
+        headers.insert("cookie", "session=abc; theme=dark; tracking=x".parse().unwrap());
+        assert!(params.valid("/items", None, &headers));
+        headers.insert("cookie", "session=abc; theme=blue".parse().unwrap());
+        assert!(!params.valid("/items", None, &headers));
+        headers.insert("cookie", "theme=dark".parse().unwrap());
+        assert!(!params.valid("/items", None, &headers));
+        headers.insert("cookie", "session=abc; session=def".parse().unwrap());
+        assert!(!params.valid("/items", None, &headers));
+    }
+
+    #[test]
     fn unsupported_declarations_fail_at_compile_time() {
         let doc = json!({});
         for value in [
             json!([{"name":"id","in":"path","schema":{"type":"string","maxLength":5}}]),
             json!([{"name":"id","in":"query","style":"deepObject","schema":{"type":"string","maxLength":5}}]),
             json!([{"name":"host","in":"header","schema":{"type":"string","maxLength":5}}]),
-            json!([{"name":"id","in":"cookie","schema":{"type":"string","maxLength":5}}]),
         ] {
             assert!(
                 Parameters::compile(
