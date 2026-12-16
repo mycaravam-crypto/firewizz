@@ -214,36 +214,18 @@ pub(crate) fn strip_hop_headers(headers: &mut HeaderMap) -> Result<(), Reason> {
     Ok(())
 }
 
-fn strip_forwarding_headers(headers: &mut HeaderMap) {
-    let names: Vec<_> = headers
-        .keys()
-        .filter(|name| {
-            // Proxy-chain metadata (Via is added by Caddy, among others) is
-            // untrusted until a forwarding contract exists, and would otherwise
-            // be denied as an undeclared application header.
-            name.as_str() == "forwarded"
-                || name.as_str() == "via"
-                || name.as_str() == "x-real-ip"
-                || name.as_str().starts_with("x-forwarded-")
-        })
-        .cloned()
-        .collect();
-    for name in names {
-        headers.remove(name);
-    }
-}
-
 pub(crate) async fn prepare(
     request: Request<Incoming>,
     upstream: &Upstream,
     limits: Limits,
+    trusted_proxy: bool,
 ) -> Result<Request<Bytes>, Reason> {
     check_target(&request)?;
     let length = check_headers(request.headers(), limits)?;
     let (mut parts, mut incoming) = request.into_parts();
     // Reject malformed Connection options before reading the body.
     strip_hop_headers(&mut parts.headers)?;
-    strip_forwarding_headers(&mut parts.headers);
+    crate::forwarding::apply(&mut parts.headers, trusted_proxy)?;
 
     let mut body = BytesMut::new();
     while let Some(frame) = incoming.frame().await {
@@ -306,7 +288,7 @@ mod tests {
         headers.insert("x-real-ip", HeaderValue::from_static("remove"));
         headers.insert("authorization", HeaderValue::from_static("keep"));
         strip_hop_headers(&mut headers).unwrap();
-        strip_forwarding_headers(&mut headers);
+        crate::forwarding::apply(&mut headers, false).unwrap();
         assert_eq!(headers.len(), 1);
         assert_eq!(headers["authorization"], "keep");
     }

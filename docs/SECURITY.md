@@ -30,7 +30,7 @@ The compiler uses strict, bounded JSON/YAML input, exact request schema keyword 
 - In blocking mode denied requests never reach the backend.
 - An invalid or unsupported policy cannot become active, at startup or on reload. A rejected reload keeps the previous policy; there is never a moment without an active policy. Each request is validated against one policy snapshot.
 - Observe mode is explicit, visibly non-enforcing and does not relax hard transport/resource limits.
-- Raw request/response data, credentials and client-provided path/query values are never written to events. Use policy route templates; unknown routes get a fixed marker. Client addresses are personal data and are not logged unless explicitly configured.
+- Raw request/response data, credentials and client-provided path/query values are never written to events. Use policy route templates; unknown routes get a fixed marker. Client addresses are personal data: events carry one only with `trusted_proxy` set, in the configured form (`truncated` keeps the IPv4 /24 or IPv6 /48 for GDPR-friendly logs). Forwarding headers reach the backend only with that setting, after validation; anything else is stripped. The setting trusts every peer, so the reverse proxy must be Firewizz's only client; otherwise a client that bypasses it could choose the address the backend and the events see.
 - No network retrieval of schema references. No CONNECT or protocol upgrades in the initial scope.
 - Do not expose the backend directly, even when a firewall instance is unavailable.
 

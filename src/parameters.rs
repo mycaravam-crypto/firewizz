@@ -8,8 +8,8 @@ const MAX_PARAMETERS: usize = 32;
 const MAX_QUERY_BYTES: usize = 2048;
 
 // Transport and backend authentication fields are outside the application
-// parameter contract. M3 validates framing, removes forwarding metadata,
-// and rewrites Host before invoking the policy. The second group is
+// parameter contract. M3 validates framing, removes forwarding metadata
+// except the trusted proxy's validated headers, and rewrites Host before invoking the policy. The second group is
 // metadata every browser attaches to fetch/XHR requests (#24): passed
 // through unvalidated like User-Agent; the backend owns any use of it.
 const INFRASTRUCTURE: &[&str] = &[
@@ -250,6 +250,7 @@ impl Parameters {
         for name in headers.keys() {
             if headers.get_all(name).iter().count() != 1
                 || (!INFRASTRUCTURE.contains(&name.as_str())
+                    && !crate::forwarding::TRUSTED_HEADERS.contains(&name.as_str())
                     && !self.0.iter().any(|parameter| {
                         matches!(&parameter.location, Location::Header(header) if header == name)
                     }))

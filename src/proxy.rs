@@ -1,6 +1,7 @@
 //! Fixed-upstream HTTP/1.1 enforcement. The application cannot serve without a policy.
 
 use crate::event::{Details, EventSink, EventStats, EventWorker, RequestRecord, operation_name};
+use crate::forwarding::ClientIdentity;
 use crate::gate::{
     Action, ApiMethod, Assessment, Mode, PolicyDigest, Reason, RequestPolicy, assess,
 };
@@ -18,6 +19,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use std::convert::Infallible;
 use std::future::Future;
 use std::io::{self, Write};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -38,6 +40,8 @@ struct RequestContext {
     method: Option<ApiMethod>,
     started: Instant,
     digest: PolicyDigest,
+    /// Only with `trusted_proxy`; in the configured form.
+    client: Option<IpAddr>,
 }
 
 pub struct Proxy {
@@ -46,6 +50,9 @@ pub struct Proxy {
     /// when it starts and uses it for its whole lifetime.
     policy: RwLock<Arc<dyn RequestPolicy>>,
     mode: Mode,
+    /// Set when the reverse proxy's forwarding headers are trusted; the
+    /// client identifier form for request events.
+    trusted_proxy: Option<ClientIdentity>,
     limits: Limits,
     events: EventSink,
     request_ids: AtomicU64,
@@ -58,6 +65,7 @@ impl Proxy {
         upstream: Upstream,
         policy: Arc<dyn RequestPolicy>,
         mode: Mode,
+        trusted_proxy: Option<ClientIdentity>,
         writer: W,
     ) -> io::Result<(Self, EventWorker)> {
         let (events, worker) = EventSink::start(writer, mode, policy.digest(), EVENT_CAPACITY)?;
@@ -66,6 +74,7 @@ impl Proxy {
                 upstream,
                 policy: RwLock::new(policy),
                 mode,
+                trusted_proxy,
                 limits: Limits::default(),
                 events,
                 request_ids: AtomicU64::new(1),
@@ -255,12 +264,23 @@ impl Proxy {
             method: ApiMethod::parse(request.method()),
             started,
             digest: policy.digest(),
+            client: self
+                .trusted_proxy
+                .and_then(|form| form.client(request.headers())),
         };
         let deadline = started + self.limits.request_timeout;
         let body_deadline = deadline.min(started + self.limits.body_timeout);
-        let prepared = timeout_at(body_deadline, prepare(request, &self.upstream, self.limits))
-            .await
-            .unwrap_or(Err(Reason::RequestTimeout));
+        let prepared = timeout_at(
+            body_deadline,
+            prepare(
+                request,
+                &self.upstream,
+                self.limits,
+                self.trusted_proxy.is_some(),
+            ),
+        )
+        .await
+        .unwrap_or(Err(Reason::RequestTimeout));
         let request = match prepared {
             Ok(request) => request,
             Err(reason) => {
@@ -319,6 +339,7 @@ impl Proxy {
                 duration_ms: u64::try_from(context.started.elapsed().as_millis())
                     .unwrap_or(u64::MAX),
                 upstream_failure,
+                client: context.client,
             }),
         );
     }

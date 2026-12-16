@@ -4,6 +4,7 @@ use crate::gate::{Action, ApiMethod, Mode, Operation, PolicyDigest, Reason};
 use crate::reload::ReloadRejection;
 use serde::Serialize;
 use std::io::{self, Write};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -21,6 +22,9 @@ pub(crate) struct RequestRecord {
     pub(crate) status: u16,
     pub(crate) duration_ms: u64,
     pub(crate) upstream_failure: Option<Reason>,
+    /// The client address in the `trusted_proxy` form; omitted without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) client: Option<IpAddr>,
 }
 
 pub(crate) fn operation_name(operation: Option<&Operation>) -> String {
@@ -315,6 +319,7 @@ mod tests {
                 status: 400,
                 duration_ms: 2,
                 upstream_failure: None,
+                client: Some("203.0.113.0".parse().unwrap()),
             }),
         );
         sink.emit(
@@ -346,6 +351,7 @@ mod tests {
         assert_eq!(records[0]["method"], "POST");
         assert_eq!(records[0]["reason"], "body_schema_violation");
         assert_eq!(records[0]["policy_digest"], digest.hex());
+        assert_eq!(records[0]["client"], "203.0.113.0");
         for key in ["path", "query", "headers", "body", "client_ip"] {
             assert!(records[0].get(key).is_none());
         }
