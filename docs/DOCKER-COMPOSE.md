@@ -1,6 +1,6 @@
 # Docker Compose integration
 
-**Planned, not runnable yet.** The offline configuration/policy check is an M2 increment. The reverse proxy and container image still require integration and verification. This guide defines the intended M6 deployment contract.
+This guide describes the local Compose integration fixture and the intended deployment contract. The release image and final M6 verification remain pending.
 
 ## Add one service to an existing stack
 
@@ -56,6 +56,12 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "firewizz", "health"]
+      interval: 5s
+      timeout: 1s
+      retries: 12
+      start_period: 5s
     # Set mem_limit, cpus and pids_limit from M5 measurements; values are pending.
 
   api:
@@ -63,6 +69,9 @@ services:
     # Remove published API ports and edge network membership.
 
   reverse-proxy:
+    depends_on:
+      firewizz:
+        condition: service_healthy
     networks: [edge, firewall]
     # Retain existing public TLS ports and its existing network.
 
@@ -96,7 +105,7 @@ Preserve the path and query; include any exact /api route if your application us
 - Run `docker compose config --quiet`.
 - Run the offline policy check with the same mounted files: `docker compose run --rm --no-deps firewizz check` (the M6 image must verify the entrypoint and default config path). Before the image exists, use `cargo run --locked -- check --config examples/firewizz.toml` locally.
 - Run `docker compose up -d` and inspect `docker compose logs firewizz`.
-- Verify readiness using the release's documented check; container running status alone is not readiness.
+- Wait for `docker compose ps` to report Firewizz as healthy. The image healthcheck runs `firewizz health`, which validates the mounted config and policy and then performs a 500 ms TCP connect to the configured listener (mapping wildcard addresses to loopback). The probe opens no HTTP/admin endpoint and requires no shell. The reverse proxy uses `depends_on: condition: service_healthy`.
 - Send known valid and invalid requests via the existing TLS endpoint; verify denied requests never reach the backend. Verify application authorization and absence of direct backend exposure.
 
 ### Policy updates
