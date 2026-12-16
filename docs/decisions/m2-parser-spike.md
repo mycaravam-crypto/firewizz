@@ -1,6 +1,6 @@
 # M2.1: parser and validator spike
 
-Status: executable experiment submitted; measured results pending. This is not a production dependency decision.
+Status: compatibility experiment passed. Raw parsing is preferred; production adoption remains subject to strict profile and dependency checks.
 
 ## Candidates
 
@@ -30,3 +30,14 @@ The probe checks a closed JSON object, required fields, string bounds/types, dup
 Record actual outputs, dependency counts, binary deltas, licenses and maintenance/advisory assessment before choosing a stack. Prefer raw parsing if typed parsing adds footprint without improving strictness. Do not silently drop unsupported fields.
 
 Still required: YAML alias/tag/key-collision checks, strict duplicate JSON parsing, explicit schema keyword allowlist, local-reference restrictions and bounds, route/parameter semantics, numeric and format semantics, config and policy digest. No policy check command or listener until the compiler is ready.
+
+## Measured result
+
+[Policy spike run 2](https://github.com/mycaravam-crypto/firewizz/actions/runs/49779131964), Ubuntu 24.04, x86_64-unknown-linux-gnu, pinned Rust 1.100.1, stripped LTO build. Baseline: 294,720 bytes.
+
+| Candidate | Unique dependency tree entries | Binary bytes | Delta from baseline |
+|---|---:|---:|---:|
+| Typed | 95 | 7,609,424 | 7,314,704 |
+| Raw | 92 | 6,010,048 | 5,715,328 |
+
+Both candidates passed the shared assertions. Prefer raw parsing: the typed model adds 1,599,376 bytes without establishing stronger validation of unsupported keys. Counts are the experiment's unique tree entries, not a production SBOM. The job log includes the resolved lockfiles and license metadata. Strict duplicate-key parsing, bounded YAML, exact supported-key checks and production dependency audit remain mandatory before enabling enforcement.
