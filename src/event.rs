@@ -19,6 +19,7 @@ pub(crate) struct RequestRecord {
     pub(crate) reason: Reason,
     pub(crate) status: u16,
     pub(crate) duration_ms: u64,
+    pub(crate) upstream_failure: Option<Reason>,
 }
 
 pub(crate) fn operation_name(operation: Option<&Operation>) -> String {
@@ -37,6 +38,7 @@ pub(crate) enum Details {
     Shutdown,
     Transport {
         reason: Reason,
+        request_id: Option<u64>,
     },
     DroppedEvents {
         total: u64,
@@ -280,6 +282,7 @@ mod tests {
             reason: Reason::BodySchemaViolation,
             status: 400,
             duration_ms: 2,
+            upstream_failure: None,
         }));
         sink.emit(Details::Shutdown);
         drop(sink);
