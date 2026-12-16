@@ -44,6 +44,15 @@ impl Fixture {
         command
     }
 
+    fn health(&self) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_firewizz"))
+            .arg("health")
+            .arg("--config")
+            .arg(self.0.join("firewizz.toml"))
+            .output()
+            .unwrap()
+    }
+
     fn run(&self) -> Output {
         self.command().output().unwrap()
     }
@@ -292,6 +301,15 @@ fn sighup_reloads_a_valid_policy_and_keeps_serving_on_rejection() {
     let rejected = wait_for("policy_reload_rejected");
     assert_eq!(rejected["reason"], "invalid_policy");
     assert_eq!(rejected["policy_digest"], active.as_str());
+    // Still serving the active policy, so still healthy (#31): the probe
+    // reads only the configuration, never the broken policy file.
+    let probe = fixture.health();
+    assert_eq!(
+        probe.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
 
     // A startup setting change is rejected even with a valid policy.
     replace(&fixture.0.join("openapi.yaml"), spec);
