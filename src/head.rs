@@ -71,6 +71,9 @@ fn inspect(bytes: &[u8], header_count: usize) -> Result<bool, Reason> {
     // httparse accepts LF-only lines; the supported profile requires CRLF.
     if !head.ends_with(b"\r\n\r\n")
         || head.starts_with(b"\r\n")
+        || head.split(|byte| *byte == b'\n').skip(1).any(|line| {
+            line.first().is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+        })
         || head.iter().enumerate().any(|(index, byte)| match *byte {
             b'\n' => index == 0 || head[index - 1] != b'\r',
             b'\r' => head.get(index + 1) != Some(&b'\n'),
@@ -100,9 +103,6 @@ async fn read_head(socket: &mut TcpStream, limits: Limits) -> Result<Bytes, Reas
     let mut prefix = BytesMut::new();
     let mut chunk = [0; 4096];
     loop {
-        if inspect(&prefix, limits.header_count)? {
-            return Ok(prefix.freeze());
-        }
         let remaining = limits.header_bytes.saturating_sub(prefix.len());
         if remaining == 0 {
             return Err(Reason::HeadersTooLarge);
@@ -115,7 +115,21 @@ async fn read_head(socket: &mut TcpStream, limits: Limits) -> Result<Bytes, Reas
         if count == 0 {
             return Err(Reason::InvalidFraming);
         }
+        let scan_from = prefix.len().saturating_sub(3);
         prefix.extend_from_slice(&chunk[..count]);
+        // Scan only the new bytes plus delimiter overlap; parse the complete
+        // head once rather than repeatedly parsing every slow-client prefix.
+        let tail = &prefix[scan_from..];
+        if tail.windows(4).any(|part| part == b"\r\n\r\n")
+            || tail.windows(2).any(|part| part == b"\n\n")
+            || tail.windows(3).any(|part| part == b"\n\r\n")
+        {
+            return if inspect(&prefix, limits.header_count)? {
+                Ok(prefix.freeze())
+            } else {
+                Err(Reason::InvalidFraming)
+            };
+        }
     }
 }
 
