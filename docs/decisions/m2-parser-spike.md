@@ -1,6 +1,6 @@
 # M2.1: parser and validator spike
 
-Status: executable experiment submitted; measured results pending. This is not a production dependency decision.
+Status: experiment executed; results recorded below. This is not a production dependency decision.
 
 ## Candidates
 
@@ -23,7 +23,26 @@ bash tools/policy-spike.sh
 
 The script creates disposable crates, generates their lockfiles, builds optimized binaries and runs assertions. It prints resolved dependency trees, license metadata, exact lockfiles and binary-size deltas against the existing CLI. Registry access is needed for the development experiment; the application must not fetch schemas. Candidate crates are never installed into the production manifest. The probe lockfiles are emitted as evidence, not used as production lockfiles. Before adoption commit the chosen production lockfile and run cargo-deny.
 
-The probe checks a closed JSON object, required fields, string bounds/types, duplicate YAML keys, default JSON duplicate-key collapse and disabled external reference retrieval. Both variants validate the same raw schema; the typed candidate additionally deserializes the OpenAPI document. This comparison measures a narrow experiment, not final application size or complete semantic correctness.
+The probe checks a closed JSON object, default YAML 1.1 scalar coercion versus strict YAML options, ignored unknown and OpenAPI-only schema keywords, required fields, string bounds/types, duplicate YAML keys, default JSON duplicate-key collapse and disabled external reference retrieval. Both variants validate the same raw schema; the typed candidate additionally deserializes the OpenAPI document. This comparison measures a narrow experiment, not final application size or complete semantic correctness.
+
+## Results (2026-12-16)
+
+Run of `bash tools/policy-spike.sh` on x86_64-unknown-linux-gnu, rustc 1.100.1, release profile from Cargo.toml. All assertions passed. Dependency counts are unique `cargo tree` entries including the probe crate itself; lockfiles were freshly resolved on the run date.
+
+| Candidate | Composition | Dependency entries | Binary (bytes) | Delta from M1 (294,720) |
+|---|---|---|---|---|
+| parse-only | serde-saphyr, serde_json | 25 | 1,280,784 | +986,064 |
+| raw | + jsonschema (no default features) | 92 | 6,019,520 | +5,724,800 |
+| typed | + openapiv3 | 95 | 7,619,368 | +7,324,648 |
+
+Observed behaviour:
+
+- **YAML scalars:** serde-saphyr's defaults resolve `yes`/`no`/`on`/`off`/`y`/`n` to booleans (YAML 1.1), so `enum: [yes, no]` silently becomes `[true, false]`. With `strict_booleans`, `leading_zero_numbers_as_strings`, `allow_numeric_underscores: false`, `merge_keys: Error` and `reject_unsupported_tags` these stay strings and merge keys and custom tags are rejected. Duplicate keys are rejected by default. The compiler must always parse with these strict options.
+- **Typed model:** openapiv3 accepts unknown fields at the root and operation level and drops them silently. It adds 1.6 MB without improving strictness, so it fails this gate's "do not silently drop unsupported fields" rule. Prefer raw parsing.
+- **Validator:** jsonschema ignores unknown keywords, so a misspelled bound such as `maxLenght` fails open; it also ignores OpenAPI's `nullable`. Draft 4 handles boolean `exclusiveMaximum` as OpenAPI 3.0 does and rejects `1.0` for `type: integer`. jsonschema accounts for roughly 4.7 MB and 67 dependency entries, including a backtracking regex engine (fancy-regex), num-bigint, and email/URI/UUID format support.
+- **Licences:** the raw tree includes `borrow-or-share` under MIT-0 (via jsonschema), which the current `deny.toml` allowlist does not permit; `foldhash` (Zlib), `encoding_rs` (BSD-3-Clause component) and `unicode-ident` (Unicode-3.0) are allowed.
+
+Open decision for M2: jsonschema needs a compiler-side keyword allowlist and OpenAPI-to-Draft-4 mapping in any case, and costs about 4.7 MB. The alternative is a purpose-built validator for the narrow, closed profile on top of the parse-only stack (~1 MB). That contradicts the AGENTS.md rule against hand-rolled schema semantics, so it needs an explicit, recorded exception with independent contract fixtures before it is chosen. Measure a regex dependency separately for `pattern` either way.
 
 ## Decision gate
 
