@@ -12,20 +12,21 @@ Clients and their HTTP content are untrusted. Configuration and OpenAPI files ar
 |---|---|---|
 | Undocumented API access | Unique method/path match; default deny | Negative contract and recording-backend tests |
 | Invalid or incomplete validation | Strict supported profile; reject unsupported input; fail closed | Policy and request fixtures |
-| Divergent HTTP interpretation | Standard HTTP parser; reject ambiguous inputs; consistent forwarding | Transport integration tests |
+| Divergent HTTP interpretation (request smuggling, parser differentials) | Standard HTTP parser; reject conflicting `Content-Length`/`Transfer-Encoding`, non-origin-form targets, ambiguous path encodings and duplicate JSON keys; forward the validated representation | Transport integration tests; differential tests against representative backends |
 | Unintended outbound access | Fixed upstream; local refs only; no client-controlled destinations | Network isolation tests |
 | Resource exhaustion | Bounded aggregate work, memory, time and connections | Concurrent-limit and slow-client tests |
 | Policy tampering | Read-only trusted deployment files; digest in events; validated rollback | Deployment smoke tests |
 | Sensitive data leakage | Metadata-only events and generic client errors | Redaction tests |
 | Dependency compromise | Locked dependencies, advisory and license checks, minimal runtime privileges | CI and release evidence |
 | Logging failure | Bounded queue; explicit failure behavior; no security bypass | Fault-injection tests |
+| Accidental non-enforcement | Blocking by default; observe mode only by explicit configuration, announced at startup and recorded in every event | Mode tests and startup output checks |
 
 ## Invariants
 
 - In blocking mode denied requests never reach the backend.
 - An invalid or unsupported policy cannot become active.
 - Observe mode is explicit, visibly non-enforcing and does not relax hard transport/resource limits.
-- Raw request/response data, credentials and client-provided path/query values are never written to events. Use policy route templates; unknown routes get a fixed marker.
+- Raw request/response data, credentials and client-provided path/query values are never written to events. Use policy route templates; unknown routes get a fixed marker. Client addresses are personal data and are not logged unless explicitly configured.
 - No network retrieval of schema references. No CONNECT or protocol upgrades in the initial scope.
 - Do not expose the backend directly, even when a firewall instance is unavailable.
 
@@ -33,4 +34,4 @@ Clients and their HTTP content are untrusted. Configuration and OpenAPI files ar
 
 Schema validity does not establish safety of arbitrary string contents or user intent. Firewizz does not replace application authorization, secure coding, upstream TLS, volumetric protection or incident monitoring. Initial releases do not validate response bodies. Deploy only the documented API subset and test compatibility before enabling blocking.
 
-Report suspected vulnerabilities privately through the repository's private vulnerability reporting channel if enabled; otherwise contact the maintainer privately. Do not publish sensitive reproduction details in public issues.
+Report suspected vulnerabilities privately through GitHub private vulnerability reporting (Security tab → Report a vulnerability) for this repository. Do not publish sensitive reproduction details in public issues.

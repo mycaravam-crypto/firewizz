@@ -12,7 +12,7 @@ Tests are part of each increment, not a final cleanup phase.
 | Performance | Direct vs proxied p50/p95/p99 latency, RPS, peak RSS and stripped binary size |
 | Deployment | Non-root container, isolated backend, read-only policy, smoke test |
 
-Do not treat another implementation as the correctness oracle. Derive expected results from the supported specification and documented restrictions. Tests must assert observable decisions and upstream behavior, not merely internal function calls.
+Do not treat another implementation as the correctness oracle. Derive expected results from the supported specification and documented restrictions. Differential comparison with representative backend frameworks is still useful to find interpretation mismatches; a mismatch is investigated against the specification, not resolved by copying either side. Tests must assert observable decisions and upstream behavior, not merely internal function calls.
 
 ## Quality gates
 
@@ -24,11 +24,11 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-Use standard dependency advisory/license tooling with a reviewed exception policy. Run targeted local fuzz tests when parsing and validation are introduced. Keep regression fixtures for confirmed defects. No default test requires external network services.
+Use standard dependency advisory/license tooling with a reviewed exception policy. Run targeted local fuzz tests when parsing and validation are introduced; if the fuzzing tool needs a non-stable toolchain, pin it separately from the release toolchain. Keep regression fixtures for confirmed defects. No default test requires external network services.
 
 ## Footprint and release evidence
 
-Measure on documented OS, hardware, compiler, dependency lock, release flags, request sizes, concurrency and warmup. Compare the same backend directly and through Firewizz; record repeatable runs and error rates. Use Powerwizz or equivalent local tooling; do not introduce a bespoke load framework.
+Measure on documented OS, hardware, compiler, dependency lock, release flags, request sizes, concurrency and warmup. Compare the same backend directly and through Firewizz; record repeatable runs and error rates. Use Powerwizz or equivalent local tooling; do not introduce a bespoke load framework. Latency measurements must use a fixed request rate (open model) so slow responses are not hidden by coordinated omission.
 
 Track binary size, baseline and peak RSS, CPU, throughput and latency distribution. Establish numeric budgets in M5 based on representative measurements, then guard against regressions. Verify aggregate bounded memory at maximum permitted concurrency and body sizes.
 
