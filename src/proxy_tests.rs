@@ -1,0 +1,475 @@
+//! Loopback integration tests: no external network or production allow-all policy.
+
+use super::*;
+use crate::gate::{Operation, PolicyDigest, PolicyRejection, Verdict};
+use http::{HeaderMap, Method};
+use serde_json::{Value, json};
+use std::net::SocketAddr;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+struct FixturePolicy {
+    get: Operation,
+    post: Operation,
+}
+
+impl FixturePolicy {
+    fn new() -> Self {
+        Self {
+            get: Operation::new(ApiMethod::Get, "/items/{id}").unwrap(),
+            post: Operation::new(ApiMethod::Post, "/items").unwrap(),
+        }
+    }
+}
+
+impl RequestPolicy for FixturePolicy {
+    fn digest(&self) -> PolicyDigest {
+        PolicyDigest::new([0xab; 32])
+    }
+
+    fn validate(&self, request: &Request<Bytes>) -> Verdict<'_> {
+        let path = request.uri().path();
+        let operation = match (request.method(), path) {
+            (&Method::GET, path) if path.starts_with("/items/") => &self.get,
+            (&Method::POST, "/items") => &self.post,
+            _ => {
+                return Verdict::Deny {
+                    operation: None,
+                    reason: PolicyRejection::UnknownRoute,
+                };
+            }
+        };
+        let deny = |reason| Verdict::Deny {
+            operation: Some(operation),
+            reason,
+        };
+        if request
+            .uri()
+            .query()
+            .is_some_and(|query| query != "limit=1")
+        {
+            return deny(PolicyRejection::InvalidParameter);
+        }
+        if request.method() == Method::POST {
+            if request
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                != Some("application/json")
+            {
+                return deny(PolicyRejection::InvalidMediaType);
+            }
+            // Test fixture only. The real compiler must reject duplicate keys
+            // and enforce all M2 constraints before returning this verdict.
+            match serde_json::from_slice::<Value>(request.body()) {
+                Ok(value) if value == json!({"name": "ok"}) => Verdict::Allow(operation),
+                Ok(_) => Verdict::BodySchemaViolation(operation),
+                Err(_) => deny(PolicyRejection::InvalidJson),
+            }
+        } else if request.body().is_empty() {
+            Verdict::Allow(operation)
+        } else {
+            deny(PolicyRejection::InvalidParameter)
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Capture {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Recorded {
+    method: Method,
+    target: String,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+struct Backend {
+    address: SocketAddr,
+    connections: Arc<AtomicUsize>,
+    requests: Arc<Mutex<Vec<Recorded>>>,
+    task: JoinHandle<()>,
+}
+
+impl Backend {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let count = Arc::clone(&connections);
+        let records = Arc::clone(&requests);
+        let task = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                let records = Arc::clone(&records);
+                let service = service_fn(move |request: Request<Incoming>| {
+                    let records = Arc::clone(&records);
+                    async move {
+                        let (parts, body) = request.into_parts();
+                        let body = body.collect().await.unwrap().to_bytes();
+                        records.lock().unwrap().push(Recorded {
+                            method: parts.method,
+                            target: parts.uri.to_string(),
+                            headers: parts.headers,
+                            body,
+                        });
+                        Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(
+                            b"backend response",
+                        ))))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(TokioIo::new(socket), service)
+                    .await;
+            }
+        });
+        Self {
+            address,
+            connections,
+            requests,
+            task,
+        }
+    }
+
+    fn accepted(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+struct Running {
+    address: SocketAddr,
+    shutdown: oneshot::Sender<()>,
+    task: JoinHandle<io::Result<()>>,
+    worker: EventWorker,
+    capture: Capture,
+}
+
+impl Running {
+    async fn start(upstream: SocketAddr, mode: Mode, limits: Limits) -> Self {
+        let capture = Capture::default();
+        let upstream = Upstream::parse(&format!("http://{upstream}")).unwrap();
+        let (mut proxy, worker) = Proxy::new(
+            upstream,
+            Arc::new(FixturePolicy::new()),
+            mode,
+            capture.clone(),
+        )
+        .unwrap();
+        proxy.limits = limits;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown, stop) = oneshot::channel();
+        let task = tokio::spawn(Arc::new(proxy).serve(listener, async {
+            let _ = stop.await;
+        }));
+        Self {
+            address,
+            shutdown,
+            task,
+            worker,
+            capture,
+        }
+    }
+
+    async fn stop(self) -> Vec<Value> {
+        self.shutdown.send(()).unwrap();
+        timeout(Duration::from_secs(6), self.task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        self.worker.finish(Duration::from_secs(2)).unwrap();
+        let bytes = self.capture.0.lock().unwrap();
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+async fn exchange(address: SocketAddr, request: &[u8]) -> Vec<u8> {
+    let mut socket = TcpStream::connect(address).await.unwrap();
+    socket.write_all(request).await.unwrap();
+    let mut response = Vec::new();
+    let result = timeout(Duration::from_secs(5), socket.read_to_end(&mut response))
+        .await
+        .expect("bounded response time");
+    if let Err(error) = result {
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    }
+    response
+}
+
+fn assert_status(response: &[u8], status: u16) {
+    let prefix = format!("HTTP/1.1 {status}");
+    assert!(
+        response.starts_with(prefix.as_bytes()),
+        "{}",
+        String::from_utf8_lossy(response)
+    );
+}
+
+fn json_post(body: &str) -> Vec<u8> {
+    format!(
+        "POST /items HTTP/1.1\r\nHost: public.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+#[tokio::test]
+async fn valid_request_preserves_target_and_removes_untrusted_transport_headers() {
+    let backend = Backend::start().await;
+    let proxy = Running::start(backend.address, Mode::Enforce, Limits::default()).await;
+    let request = b"GET /items/sensitive-id?limit=1 HTTP/1.1\r\nHost: public.test\r\nAuthorization: secret-token\r\nForwarded: for=secret-value\r\nX-Forwarded-Host: untrusted.test\r\nConnection: x-transient\r\nX-Transient: remove\r\n\r\n";
+    let response = exchange(proxy.address, request).await;
+    assert_status(&response, 200);
+    assert!(response.ends_with(b"backend response"));
+    assert_eq!(backend.accepted(), 1);
+    {
+        let requests = backend.requests.lock().unwrap();
+        let seen = &requests[0];
+        assert_eq!(seen.method, Method::GET);
+        assert_eq!(seen.target, "/items/sensitive-id?limit=1");
+        assert_eq!(
+            seen.headers["host"].to_str().unwrap(),
+            backend.address.to_string()
+        );
+        assert_eq!(seen.headers["authorization"], "secret-token");
+        for name in ["forwarded", "x-forwarded-host", "x-transient"] {
+            assert!(!seen.headers.contains_key(name), "{name}");
+        }
+    }
+    let events = proxy.stop().await;
+    let request_event = events.iter().find(|e| e["kind"] == "request").unwrap();
+    assert_eq!(request_event["operation"], "/items/{id}");
+    assert_eq!(request_event["decision"], "allow");
+    let serialized = serde_json::to_string(&events).unwrap();
+    for secret in ["sensitive-id", "secret-token", "secret-value", "limit=1"] {
+        assert!(!serialized.contains(secret), "{secret}");
+    }
+    for kind in ["startup", "ready", "shutdown", "dropped_events"] {
+        assert!(events.iter().any(|e| e["kind"] == kind), "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn chunked_body_is_completely_validated_and_reframed() {
+    let backend = Backend::start().await;
+    let proxy = Running::start(backend.address, Mode::Enforce, Limits::default()).await;
+    let body = r#"{"name":"ok"}"#;
+    let request = format!(
+        "POST /items HTTP/1.1\r\nHost: public.test\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+        body.len()
+    );
+    assert_status(&exchange(proxy.address, request.as_bytes()).await, 200);
+    assert_eq!(backend.accepted(), 1);
+    {
+        let requests = backend.requests.lock().unwrap();
+        let seen = &requests[0];
+        assert_eq!(seen.body.as_ref(), body.as_bytes());
+        assert_eq!(
+            seen.headers["content-length"].to_str().unwrap(),
+            body.len().to_string()
+        );
+        assert!(!seen.headers.contains_key("transfer-encoding"));
+    }
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn denied_requests_never_open_an_upstream_connection() {
+    let backend = Backend::start().await;
+    let proxy = Running::start(backend.address, Mode::Enforce, Limits::default()).await;
+    let cases: &[(&[u8], u16)] = &[
+        (b"GET /unknown HTTP/1.1\r\nHost: public.test\r\n\r\n", 404),
+        (
+            b"GET /items/a?extra=1 HTTP/1.1\r\nHost: public.test\r\n\r\n",
+            400,
+        ),
+        (b"TRACE /items/a HTTP/1.1\r\nHost: public.test\r\n\r\n", 400),
+        (
+            b"GET http://public.test/items/a HTTP/1.1\r\nHost: public.test\r\n\r\n",
+            400,
+        ),
+        (b"GET /items/%2F HTTP/1.1\r\nHost: public.test\r\n\r\n", 400),
+        (
+            b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nContent-Encoding: gzip\r\n\r\n",
+            415,
+        ),
+    ];
+    for (request, status) in cases {
+        assert_status(&exchange(proxy.address, request).await, *status);
+        assert_eq!(backend.accepted(), 0);
+    }
+    for body in ["not-json", r#"{"name":""}"#] {
+        assert_status(&exchange(proxy.address, &json_post(body)).await, 400);
+        assert_eq!(backend.accepted(), 0);
+    }
+    assert!(backend.requests.lock().unwrap().is_empty());
+    let events = proxy.stop().await;
+    assert!(
+        events
+            .iter()
+            .filter(|e| e["kind"] == "request")
+            .all(|e| e["decision"] == "block")
+    );
+}
+
+#[tokio::test]
+async fn malformed_framing_is_rejected_by_real_listener() {
+    let backend = Backend::start().await;
+    let proxy = Running::start(backend.address, Mode::Enforce, Limits::default()).await;
+    let cases: &[&[u8]] = &[
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nHost: another.test\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nContent-Length: 0\r\nContent-Length: 1\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        b"GET /items/a HTTP/1.1\nHost: public.test\n\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nX-Test: one\r\n two\r\n\r\n",
+    ];
+    for request in cases {
+        let response = exchange(proxy.address, request).await;
+        assert!(
+            response.is_empty() || response.starts_with(b"HTTP/1.1 4"),
+            "{}",
+            String::from_utf8_lossy(&response)
+        );
+        assert_eq!(backend.accepted(), 0);
+    }
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn observe_mode_forwards_only_well_formed_body_schema_violations() {
+    let backend = Backend::start().await;
+    let proxy = Running::start(backend.address, Mode::Observe, Limits::default()).await;
+    let response = exchange(proxy.address, &json_post(r#"{"name":""}"#)).await;
+    assert_status(&response, 200);
+    assert_eq!(backend.accepted(), 1);
+    assert_status(&exchange(proxy.address, &json_post("not-json")).await, 400);
+    assert_status(
+        &exchange(
+            proxy.address,
+            b"GET /unknown HTTP/1.1\r\nHost: public.test\r\n\r\n",
+        )
+        .await,
+        404,
+    );
+    assert_eq!(backend.accepted(), 1);
+    let events = proxy.stop().await;
+    assert!(events.iter().all(|e| e["mode"] == "observe"));
+    assert!(
+        events
+            .iter()
+            .any(|e| { e["decision"] == "would_block" && e["reason"] == "body_schema_violation" })
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| { e["decision"] == "block" && e["reason"] == "invalid_json" })
+    );
+}
+
+#[tokio::test]
+async fn hard_limits_and_expectation_rejection_precede_upstream_use() {
+    let backend = Backend::start().await;
+    let limits = Limits {
+        body_bytes: 8,
+        body_timeout: Duration::from_millis(250),
+        ..Limits::default()
+    };
+    let proxy = Running::start(backend.address, Mode::Observe, limits).await;
+    let request = b"POST /items HTTP/1.1\r\nHost: public.test\r\nContent-Length: 9\r\n\r\n";
+    assert_status(&exchange(proxy.address, request).await, 413);
+    let request = b"POST /items HTTP/1.1\r\nHost: public.test\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\n";
+    let response = exchange(proxy.address, request).await;
+    assert_status(&response, 417);
+    assert!(!String::from_utf8_lossy(&response).contains("100 Continue"));
+    let request = b"POST /items HTTP/1.1\r\nHost: public.test\r\nContent-Length: 4\r\n\r\n";
+    assert_status(&exchange(proxy.address, request).await, 408);
+    let request = b"POST /items HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: chunked\r\n\r\n9\r\n123456789\r\n0\r\n\r\n";
+    assert_status(&exchange(proxy.address, request).await, 413);
+    assert_eq!(backend.accepted(), 0);
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn upstream_failure_returns_generic_bad_gateway() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let close = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        drop(socket);
+    });
+    let proxy = Running::start(address, Mode::Enforce, Limits::default()).await;
+    let response = exchange(
+        proxy.address,
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\r\n\r\n",
+    )
+    .await;
+    assert_status(&response, 502);
+    close.await.unwrap();
+    let events = proxy.stop().await;
+    assert!(
+        events.iter().any(|e| {
+            e["decision"] == "allow" && e["upstream_failure"] == "upstream_unavailable"
+        })
+    );
+}
+
+#[tokio::test]
+async fn stalled_response_is_interrupted_and_logged() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let stalled = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 1024];
+        let count = socket.read(&mut bytes).await.unwrap();
+        assert!(count > 0);
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
+            .await
+            .unwrap();
+        std::future::pending::<()>().await;
+    });
+    let limits = Limits {
+        response_idle: Duration::from_millis(250),
+        ..Limits::default()
+    };
+    let proxy = Running::start(address, Mode::Enforce, limits).await;
+    let response = exchange(
+        proxy.address,
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\r\n\r\n",
+    )
+    .await;
+    assert!(!response.ends_with(b"data"));
+    let events = proxy.stop().await;
+    assert!(events.iter().any(|e| e["reason"] == "response_interrupted"));
+    stalled.abort();
+}
