@@ -46,7 +46,7 @@ cargo deny check
 wc -c < target/x86_64-unknown-linux-gnu/release/firewizz
 ```
 
-Install cargo-deny separately for the dependency check. CI records the stripped release executable size in its job summary. M1 baseline: 294,720 bytes for x86_64-unknown-linux-gnu with rustc 1.100.1 (CI on ubuntu-24.04, reproduced locally). M2 (offline check with the Draft 4 validator, YAML, TOML and SHA-256): 6,235,208 bytes with the same target and toolchain, measured locally. Most of the increase comes from the schema validator's regex and Unicode dependencies; reducing it is tracked under the M5 footprint budget ([#5](https://github.com/mycaravam-crypto/firewizz/issues/5)). Release uses LTO, one codegen unit and stripping; panic behavior remains the default until M3.
+Install cargo-deny separately for the dependency check. CI records the stripped release executable size in its job summary. M1 baseline: 294,720 bytes for x86_64-unknown-linux-gnu with rustc 1.100.1 (CI on ubuntu-24.04, reproduced locally). M2 (offline check with the Draft 4 validator, YAML, TOML and SHA-256): 6,236,488 bytes with the same target and toolchain (CI on ubuntu-24.04). Most of the increase comes from the schema validator's regex and Unicode dependencies; reducing it is tracked under the M5 footprint budget ([#5](https://github.com/mycaravam-crypto/firewizz/issues/5)). Release uses LTO, one codegen unit and stripping; panic behavior remains the default until M3.
 
 | Exit code | Meaning |
 |---|---|
