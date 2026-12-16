@@ -1,0 +1,25 @@
+name: Policy spike
+on:
+  pull_request:
+    paths:
+      - 'tools/policy-spike.*'
+      - '.github/workflows/policy-spike.yml'
+permissions:
+  contents: read
+concurrency:
+  group: policy-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Run compatibility and footprint experiment
+        run: |
+          bash -n tools/policy-spike.sh
+          set -o pipefail
+          bash tools/policy-spike.sh | tee "$RUNNER_TEMP/policy-spike.log"
