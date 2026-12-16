@@ -278,7 +278,7 @@ impl Parameters {
 
     pub(crate) fn cookie_names(&self) -> Vec<String> {
         self.0.iter().filter_map(|parameter| {
-            matches!(parameter.location, Location::Cookie).then(|| parameter.name.clone())
+            matches!(&parameter.location, Location::Cookie).then(|| parameter.name.clone())
         }).collect()
     }
 
@@ -325,7 +325,7 @@ impl Parameters {
                 },
             };
             match value {
-                Some(value) if (!matches!(parameter.location, Location::Header(_)) && !unreserved(value))
+                Some(value) if (!matches!(&parameter.location, Location::Header(_)) && !unreserved(value))
                     || (matches!(parameter.location, Location::Header(_)) && !visible_ascii(value))
                     || !parameter.schema.scalar(value) => {
                     return false;
