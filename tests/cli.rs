@@ -36,7 +36,9 @@ fn version_matches_package() {
 fn unsupported_arguments_are_usage_errors() {
     for args in [
         &["serve"][..],
-        &["check"][..],
+        &["check", "--config"][..],
+        &["check", "--unknown"][..],
+        &["check", "--config", "x", "extra"][..],
         &["--unknown"][..],
         &["--help", "--version"][..],
         &["--version", "extra"][..],
