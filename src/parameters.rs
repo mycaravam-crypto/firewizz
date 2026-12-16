@@ -9,7 +9,9 @@ const MAX_QUERY_BYTES: usize = 2048;
 
 // Transport and backend authentication fields are outside the application
 // parameter contract. M3 validates framing, removes forwarding metadata,
-// and rewrites Host before invoking the policy.
+// and rewrites Host before invoking the policy. The second group is
+// metadata every browser attaches to fetch/XHR requests (#24): passed
+// through unvalidated like User-Agent; the backend owns any use of it.
 const INFRASTRUCTURE: &[&str] = &[
     "host",
     "content-length",
@@ -19,6 +21,21 @@ const INFRASTRUCTURE: &[&str] = &[
     "accept",
     "accept-encoding",
     "user-agent",
+    "accept-language",
+    "origin",
+    "referer",
+    "cache-control",
+    "pragma",
+    "priority",
+    "dnt",
+    "sec-gpc",
+    "sec-fetch-site",
+    "sec-fetch-mode",
+    "sec-fetch-dest",
+    "sec-fetch-user",
+    "sec-ch-ua",
+    "sec-ch-ua-mobile",
+    "sec-ch-ua-platform",
 ];
 
 #[derive(PartialEq, Eq)]
@@ -305,6 +322,41 @@ mod tests {
         assert!(!params.valid("/items/1", None, &headers));
         headers.remove("x-tenant");
         assert!(!params.valid("/items/1", None, &headers));
+    }
+
+    #[test]
+    fn browser_metadata_headers_pass_once_and_cannot_be_declared() {
+        let doc = json!({});
+        let params = Parameters::compile(
+            &mut Compiler::new(&doc),
+            "/items",
+            [("/path", None), ("/op", None)],
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("accept-language", "de-DE,de;q=0.9,en;q=0.8"),
+            ("origin", "https://app.example"),
+            ("referer", "https://app.example/plan?week=1"),
+            ("sec-fetch-site", "same-origin"),
+            ("sec-ch-ua", "\"Chromium\";v=\"131\""),
+            ("priority", "u=1, i"),
+        ] {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+        assert!(params.valid("/items", None, &headers));
+        headers.append("origin", HeaderValue::from_static("https://other.example"));
+        assert!(!params.valid("/items", None, &headers));
+        let declared =
+            json!([{"name":"Origin","in":"header","schema":{"type":"string","maxLength":5}}]);
+        assert!(
+            Parameters::compile(
+                &mut Compiler::new(&doc),
+                "/items",
+                [("/path", None), ("/op", Some(&declared))]
+            )
+            .is_err()
+        );
     }
 
     #[test]

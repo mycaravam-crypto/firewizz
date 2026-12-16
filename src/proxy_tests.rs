@@ -693,6 +693,41 @@ async fn compiled_policy_accepts_requests_relayed_by_a_reverse_proxy() {
     assert_eq!(request["reason"], "allowed");
 }
 
+#[tokio::test]
+async fn compiled_policy_accepts_browser_requests_and_passes_their_metadata() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+    )
+    .await;
+    // A Chromium fetch() POST from a same-origin SPA, relayed by Caddy (#24).
+    let body = r#"{"name":"a","quantity":1}"#;
+    let browser = format!(
+        "POST /api/items HTTP/1.1\r\nHost: app.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccept: application/json, text/plain, */*\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nAccept-Language: de-DE,de;q=0.9,en;q=0.8\r\nAuthorization: Bearer token\r\nOrigin: https://app.example\r\nReferer: https://app.example/plan?week=51\r\nPriority: u=1, i\r\nSec-Ch-Ua: \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"\r\nSec-Ch-Ua-Mobile: ?0\r\nSec-Ch-Ua-Platform: \"Windows\"\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nUser-Agent: Mozilla/5.0\r\nVia: 1.1 Caddy\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n{body}",
+        body.len()
+    );
+    assert_status(&exchange(proxy.address, browser.as_bytes()).await, 200);
+    {
+        let requests = backend.requests.lock().unwrap();
+        let seen = &requests[0].headers;
+        assert_eq!(seen["origin"], "https://app.example");
+        assert_eq!(seen["referer"], "https://app.example/plan?week=51");
+        assert_eq!(seen["sec-fetch-site"], "same-origin");
+        assert!(!seen.contains_key("x-forwarded-for"));
+    }
+    let undeclared = b"GET /api/health HTTP/1.1\r\nHost: app.example\r\nX-Requested-With: XMLHttpRequest\r\n\r\n";
+    assert_status(&exchange(proxy.address, undeclared).await, 400);
+    let events = proxy.stop().await;
+    assert_eq!(backend.accepted(), 1);
+    let serialized = serde_json::to_string(&events).unwrap();
+    for secret in ["week=51", "de-DE", "Bearer"] {
+        assert!(!serialized.contains(secret), "{secret}");
+    }
+}
+
 const EXAMPLE_SPEC: &str = include_str!("../examples/openapi.yaml");
 
 /// The example policy without its `POST /items` operation.

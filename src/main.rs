@@ -36,6 +36,11 @@ fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
     if checked.policy().declares_security() {
         eprintln!("warning: authentication and authorization remain the backend's responsibility");
     }
+    if checked.policy().narrows_media_types() {
+        eprintln!(
+            "warning: request bodies admit only application/json; declared text/json and application/*+json are not forwarded"
+        );
+    }
     if checked.config().mode() == Mode::Observe {
         eprintln!("warning: configuration explicitly selects observe mode");
     }
