@@ -17,6 +17,7 @@ use std::future::Future;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -25,6 +26,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 pub use crate::transport::Upstream;
 
 const EVENT_CAPACITY: usize = 1024;
+/// Pause after a failed accept so descriptor exhaustion cannot spin the loop.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy)]
 struct RequestContext {
@@ -88,10 +91,10 @@ impl Proxy {
         let permits = Arc::new(Semaphore::new(self.limits.connections));
         let mut tasks = JoinSet::new();
         tokio::pin!(shutdown);
-        let outcome = loop {
+        loop {
             tokio::select! {
                 biased;
-                _ = &mut shutdown => break Ok(()),
+                _ = &mut shutdown => break,
                 joined = tasks.join_next(), if !tasks.is_empty() => {
                     if joined.is_some_and(|result| result.is_err()) {
                         self.events.emit(Details::Transport {
@@ -101,9 +104,19 @@ impl Proxy {
                     }
                 }
                 accepted = listener.accept() => {
+                    // Accept errors are per-connection (peer reset, ECONNABORTED)
+                    // or transient resource exhaustion (EMFILE/ENFILE). Neither may
+                    // stop the firewall; report, back off briefly and keep serving.
                     let (socket, _) = match accepted {
                         Ok(accepted) => accepted,
-                        Err(error) => break Err(error),
+                        Err(_) => {
+                            self.events.emit(Details::Transport {
+                                reason: Reason::TransportFailure,
+                                request_id: None,
+                            });
+                            tokio::time::sleep(ACCEPT_BACKOFF).await;
+                            continue;
+                        }
                     };
                     let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
                         self.events.emit(Details::Transport {
@@ -119,7 +132,7 @@ impl Proxy {
                     });
                 }
             }
-        };
+        }
         drop(listener);
         let drained = timeout(self.limits.shutdown_timeout, async {
             while tasks.join_next().await.is_some() {}
@@ -130,7 +143,7 @@ impl Proxy {
             while tasks.join_next().await.is_some() {}
         }
         self.events.emit(Details::Shutdown);
-        outcome
+        Ok(())
     }
 
     /// Convenience for the eventual CLI; a signal-registration error stops serving.
