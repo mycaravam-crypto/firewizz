@@ -75,7 +75,6 @@ fn non_utf8_argument_is_rejected_without_panicking() {
     assert!(!output.stderr.is_empty());
 }
 
-
 fn health_config(listen: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     use std::fs;
     use std::path::PathBuf;
@@ -91,7 +90,7 @@ fn health_config(listen: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     fs::write(
         &config,
         format!(
-            "listen = \"{listen}\"\\nupstream = \"http://127.0.0.1:9000\"\\npolicy = \"{}\"\\n",
+            "listen = \"{listen}\"\nupstream = \"http://127.0.0.1:9000\"\npolicy = \"{}\"\n",
             policy.display()
         ),
     )
