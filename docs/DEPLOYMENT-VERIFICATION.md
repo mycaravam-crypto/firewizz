@@ -1,6 +1,6 @@
 # Deployment verification
 
-Development fixture, not a released image. The container runs `firewizz serve` with the mounted policy; no permissive test policy is used.
+Development fixture. By default it builds the image from the checkout; with `FIREWIZZ_IMAGE` set it tests that image as-is, as the release workflow does. The container runs `firewizz serve` with the mounted policy; no permissive test policy is used.
 
 Run on Linux x86-64 with Docker Compose (2.24 or later, for `!override`), curl and jq:
 
@@ -10,7 +10,7 @@ bash tools/compose-smoke.sh
 
 The fixture builds a locked release, checks the mounted policy offline, starts an isolated backend and a loopback-only Caddy proxy, probes a declared health operation, verifies allowed and denied requests, checks the backend POST count, checks the trusted proxy setting (Caddy's client address reaches the API; client-injected `X-Forwarded-For`, `X-Real-IP` and `Forwarded` values do not; Firewizz logs the client truncated to its /24 and never in full), tests SIGHUP policy reload through the bind mounts, and tests backend outage and shutdown. It waits for the Firewizz healthcheck before using the proxy, and checks that `firewizz health` still succeeds after a rejected reload and during the backend outage. The reload checks run against a scratch copy of the mounted files, so the checked-in fixture is never modified. With the single-file mounts of `compose.yaml`, an in-place overwrite is reloaded, and a file renamed into place is not seen: the reload recompiles the policy already active. An invalid policy is rejected and the active policy stays in force. With the directory mount of `compose.directory-mount.yaml`, a file renamed into place is reloaded. Removing an operation by reload stops it reaching the backend. Port 18080 must be free. CI runs the same script in the compose-smoke job on every pull request and push to main. Cleanup removes only the generated Compose project. Local HTTP is intentional; production TLS remains at the existing terminator.
 
-The image currently uses glibc and Debian slim as a development candidate, not the final scratch/distroless decision. Image tags are development references, not verified digest pins. M5 must compare libc/footprint before choosing the final base. The final image needs generated third-party notices, SBOM, digest-pinned bases, measured resource limits and a verified release entrypoint. No public admin endpoint is introduced.
+The release image uses glibc on Debian slim with a digest-pinned base and carries the generated third-party licence notices. The final base (scratch or distroless, glibc or musl) remains an M5/M6 decision based on footprint data; an SBOM and measured resource limits are still outstanding. No public admin endpoint is introduced.
 
 Firewizz readiness is `firewizz health` ([#31](https://github.com/mycaravam-crypto/firewizz/issues/31)): it reads only the configuration and connects to the listener, which `serve` binds only after the policy validates. End-to-end readiness, including the backend, is a declared API health operation through the proxy, not the offline check. The offline check verifies the policy, not availability. The smoke fixture does not establish production readiness or full network isolation; verify the real deployment separately.
 
