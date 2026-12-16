@@ -1,0 +1,29 @@
+name: Bounded mutation verification
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/mutation.rs'
+      - 'examples/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - '.github/workflows/mutation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mutation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Run bounded stable mutation campaigns
+        env:
+          FIREWIZZ_MUTATION_SECONDS: '15'
+        run: cargo test --release --locked --test mutation -- --ignored --nocapture --test-threads=1
