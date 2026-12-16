@@ -178,7 +178,17 @@ pub fn document(bytes: &[u8]) -> Result<Value, InputError> {
         reject_unsupported_tags: true,
         leading_zero_numbers_as_strings: true,
         allow_numeric_underscores: false,
-        budget: serde_saphyr::budget! { max_documents: 1 },
+        budget: serde_saphyr::budget! {
+            max_documents: 1,
+            max_nodes: MAX_NODES,
+            max_depth: MAX_DEPTH,
+            flow_nesting_limit: MAX_DEPTH,
+            max_events: 100_000,
+            max_total_scalar_bytes: MAX_DOCUMENT,
+            max_aliases: 0,
+            max_anchors: 0,
+            max_inclusion_depth: 0,
+        },
     };
     serde_saphyr::from_str_with_options::<Strict>(text, settings)
         .map(|value| value.0)
