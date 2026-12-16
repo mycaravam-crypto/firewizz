@@ -2,6 +2,7 @@
 
 use crate::event::{Details, EventSink, EventStats, EventWorker, RequestRecord, operation_name};
 use crate::gate::{Action, ApiMethod, Assessment, Mode, Reason, RequestPolicy, assess};
+use crate::head::admit;
 use crate::response::{AbortOnDrop, ResponseBody, stream};
 use crate::transport::{Limits, prepare, strip_hop_headers};
 use bytes::Bytes;
@@ -156,6 +157,16 @@ impl Proxy {
     }
 
     async fn connection(self: Arc<Self>, socket: TcpStream) {
+        let socket = match admit(socket, self.limits).await {
+            Ok(socket) => socket,
+            Err(reason) => {
+                self.events.emit(Details::Transport {
+                    reason,
+                    request_id: None,
+                });
+                return;
+            }
+        };
         let handler = Arc::clone(&self);
         let service = service_fn(move |request| {
             let handler = Arc::clone(&handler);
