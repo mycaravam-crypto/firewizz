@@ -1,0 +1,4 @@
+GET /api/items/7?verbose=true HTTP/1.1
+Host: app.example
+X-Tenant: alpha
+

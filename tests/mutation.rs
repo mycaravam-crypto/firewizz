@@ -6,13 +6,13 @@
 //! seed always generates the same inputs. A failure prints the seed, the
 //! iteration and the inputs, so it can be promoted to a regression fixture.
 use firewizz::policy::{Decision, Policy};
-use http::{HeaderMap, HeaderValue, Method};
+use http::Method;
 use serde_json::Value;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::{Duration, Instant};
 
-const SPEC: &[u8] = include_bytes!("../examples/openapi.yaml");
-const BODY: &[u8] = br#"{"name":"a","quantity":1,"tags":["a"]}"#;
+mod common;
+use common::*;
 
 /// xorshift64: tiny, deterministic and dependency-free. Never seeded with 0.
 struct Generator(u64);
@@ -72,55 +72,6 @@ fn campaign(target: u64, fixtures: &[&[u8]], check: impl Fn(&[Vec<u8>])) {
     }
     assert!(count > 0);
     eprintln!("mutation target={target:#x} seed={seed} iterations={count} seconds={seconds}");
-}
-
-fn json_headers() -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert("content-type", HeaderValue::from_static("application/json"));
-    headers
-}
-
-fn tenant_headers() -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert("x-tenant", HeaderValue::from_static("alpha"));
-    headers
-}
-
-/// The example Item schema, restated independently of the compiler, plus the
-/// control and direction-override part of the safe-string default (#37).
-fn conforming_item(value: &Value) -> bool {
-    let Some(item) = value.as_object() else {
-        return false;
-    };
-    let safe = |s: &str| {
-        s.chars().all(|c| {
-            (c >= ' ' || c == '\t' || c == '\n')
-                && !('\u{7f}'..='\u{9f}').contains(&c)
-                && !('\u{202a}'..='\u{202e}').contains(&c)
-                && !('\u{2066}'..='\u{2069}').contains(&c)
-        })
-    };
-    let text = |value: &Value, max: usize| {
-        value
-            .as_str()
-            .is_some_and(|s| (1..=max).contains(&s.chars().count()) && safe(s))
-    };
-    item.keys()
-        .all(|key| matches!(key.as_str(), "name" | "quantity" | "tags"))
-        && item.get("name").is_some_and(|name| text(name, 32))
-        && item
-            .get("quantity")
-            .and_then(Value::as_i64)
-            .is_some_and(|quantity| (1..=100).contains(&quantity))
-        && item.get("tags").is_none_or(|tags| {
-            tags.as_array().is_some_and(|tags| {
-                tags.len() <= 4
-                    && tags.iter().all(|tag| {
-                        tag.as_str()
-                            .is_some_and(|s| s.chars().count() <= 16 && safe(s))
-                    })
-            })
-        })
 }
 
 #[test]
@@ -185,58 +136,10 @@ fn paths_and_queries() {
                 policy.validate(&Method::GET, path, Some(query), &headers, b"")
             {
                 assert_eq!(operation.template(), "/api/items/{id}");
-                // Canonical decimal 1..=9999: no sign, no leading zero.
-                let id = path.strip_prefix("/api/items/").expect("route prefix");
-                assert!(!id.starts_with('0'), "noncanonical id");
-                assert!(id.parse::<u16>().is_ok_and(|id| (1..=9999).contains(&id)));
-                assert!(matches!(query, "verbose=true" | "verbose=false"));
+                assert_conforming_item_get(path, Some(query));
             }
         },
     );
-}
-
-/// A local backend that records every request Firewizz forwards.
-struct Recorder {
-    address: std::net::SocketAddr,
-    seen: std::sync::Arc<std::sync::Mutex<Vec<http::Request<bytes::Bytes>>>>,
-}
-
-async fn recorder() -> Recorder {
-    use http_body_util::BodyExt;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let records = std::sync::Arc::clone(&seen);
-    tokio::spawn(async move {
-        loop {
-            let Ok((socket, _)) = listener.accept().await else {
-                return;
-            };
-            let records = std::sync::Arc::clone(&records);
-            tokio::spawn(async move {
-                let service = hyper::service::service_fn(
-                    move |request: http::Request<hyper::body::Incoming>| {
-                        let records = std::sync::Arc::clone(&records);
-                        async move {
-                            let (parts, body) = request.into_parts();
-                            let body = body.collect().await?.to_bytes();
-                            records
-                                .lock()
-                                .unwrap()
-                                .push(http::Request::from_parts(parts, body));
-                            Ok::<_, hyper::Error>(http::Response::new(http_body_util::Full::new(
-                                bytes::Bytes::from_static(b"ok"),
-                            )))
-                        }
-                    },
-                );
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(hyper_util::rt::TokioIo::new(socket), service)
-                    .await;
-            });
-        }
-    });
-    Recorder { address, seen }
 }
 
 /// Raw request bytes through the real listener and transport (#5). Whatever
@@ -287,18 +190,7 @@ fn raw_http_requests() {
                 let seen = seen.lock().unwrap();
                 assert!(seen.len() <= before + 1, "more than one request forwarded");
                 for request in &seen[before..] {
-                    let uri = request.uri();
-                    let decision = policy.validate(
-                        request.method(),
-                        uri.path(),
-                        uri.query(),
-                        request.headers(),
-                        request.body(),
-                    );
-                    assert!(
-                        matches!(decision, Decision::Allow(_)),
-                        "forwarded a request the policy denies: {request:?}"
-                    );
+                    assert_forwarded_allowed(&policy, request);
                 }
             }
         });
