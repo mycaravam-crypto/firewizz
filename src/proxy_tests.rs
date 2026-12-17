@@ -1108,6 +1108,59 @@ async fn secured_operations_require_and_forward_declared_credentials() {
     }
 }
 
+#[tokio::test]
+async fn bodies_over_the_operation_limit_are_refused_before_reading() {
+    // The example POST /api/items schema bounds its body to a few KiB.
+    let declared_only = b"POST /api/items HTTP/1.1\r\nHost: app.example\r\nContent-Type: application/json\r\nContent-Length: 500000\r\n\r\n";
+    let chunk = format!("{{\"name\":\"a\",\"quantity\":1}}{}", " ".repeat(8000));
+    let chunked = format!(
+        "POST /api/items HTTP/1.1\r\nHost: app.example\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{chunk}\r\n",
+        chunk.len()
+    );
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        compiled_example(),
+        backend.address,
+        Mode::Enforce,
+        Limits::default(),
+    )
+    .await;
+    // Neither request sends a complete body: the answer must not wait for one.
+    assert_status(&exchange(proxy.address, declared_only).await, 413);
+    assert_status(&exchange(proxy.address, chunked.as_bytes()).await, 413);
+    let events = proxy.stop().await;
+    let requests: Vec<_> = events.iter().filter(|e| e["kind"] == "request").collect();
+    assert_eq!(requests.len(), 2);
+    for event in requests {
+        assert_eq!(event["decision"], "block");
+        assert_eq!(event["reason"], "request_too_large");
+        assert_eq!(event["operation"], "/api/items");
+    }
+    assert_eq!(backend.accepted(), 0);
+
+    // Observe mode reads up to the fixed limit and forwards, reporting the
+    // reason enforce would give.
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        compiled_example(),
+        backend.address,
+        Mode::Observe,
+        Limits::default(),
+    )
+    .await;
+    let request = format!(
+        "POST /api/items HTTP/1.1\r\nHost: app.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{chunk}",
+        chunk.len()
+    );
+    assert_status(&exchange(proxy.address, request.as_bytes()).await, 200);
+    let events = proxy.stop().await;
+    let event = events.iter().find(|e| e["kind"] == "request").unwrap();
+    assert_eq!(event["decision"], "would_block");
+    assert_eq!(event["reason"], "request_too_large");
+    assert_eq!(event["operation"], "/api/items");
+    assert_eq!(backend.accepted(), 1);
+}
+
 const EXAMPLE_SPEC: &str = include_str!("../examples/openapi.yaml");
 
 /// The example policy without its `POST /items` operation.

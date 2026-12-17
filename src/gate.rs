@@ -108,6 +108,8 @@ pub enum PolicyRejection {
     InvalidJson,
     UnsafeString,
     MissingCredentials,
+    /// Larger than the operation's schema-derived body limit.
+    RequestTooLarge,
     /// Missing or unexpected body for the matched operation.
     InvalidRequest,
     ValidationLimit,
@@ -130,6 +132,12 @@ pub enum Verdict<'a> {
 pub trait RequestPolicy: Send + Sync {
     fn digest(&self) -> PolicyDigest;
     fn validate(&self, request: &Request<Bytes>) -> Verdict<'_>;
+
+    /// The operation and body limit for a method and path, before the body
+    /// is read (#33). None: no matching operation, so the fixed limit applies.
+    fn body_limit(&self, _method: &http::Method, _path: &str) -> Option<(&Operation, usize)> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -189,6 +197,7 @@ impl From<PolicyRejection> for Reason {
             PolicyRejection::InvalidJson => Self::InvalidJson,
             PolicyRejection::UnsafeString => Self::UnsafeString,
             PolicyRejection::MissingCredentials => Self::MissingCredentials,
+            PolicyRejection::RequestTooLarge => Self::RequestTooLarge,
             PolicyRejection::InvalidRequest => Self::InvalidRequest,
             PolicyRejection::ValidationLimit => Self::ValidationLimit,
             PolicyRejection::Internal => Self::PolicyFailure,
@@ -277,6 +286,7 @@ mod tests {
                 PolicyRejection::InvalidJson,
                 PolicyRejection::UnsafeString,
                 PolicyRejection::MissingCredentials,
+                PolicyRejection::RequestTooLarge,
                 PolicyRejection::InvalidRequest,
                 PolicyRejection::ValidationLimit,
                 PolicyRejection::Internal,

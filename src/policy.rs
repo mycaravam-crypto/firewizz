@@ -21,6 +21,10 @@ pub struct Operation {
     template: String,
     parameters: Parameters,
     body: Option<RequestBody>,
+    /// Largest body this operation can receive valid (#33): the schema's
+    /// bound, never above the fixed maximum. Operations without a body keep
+    /// the fixed maximum, so an unexpected body is still `unexpected_body`.
+    body_limit: usize,
     /// Credentials the effective `security` requires (#39).
     security: Security,
     /// `apiKey` headers the security schemes admit and forward.
@@ -40,6 +44,18 @@ impl Operation {
 
     pub(crate) fn gate(&self) -> &gate::Operation {
         &self.gate
+    }
+
+    pub fn body_limit(&self) -> usize {
+        self.body_limit
+    }
+
+    /// True when the schema's bound reaches the fixed maximum, so the body
+    /// limit falls back to it.
+    pub fn body_limit_is_fixed(&self) -> bool {
+        self.body
+            .as_ref()
+            .is_some_and(|body| body.schema.max_body >= input::MAX_BODY as u64)
     }
 }
 
@@ -65,6 +81,8 @@ pub enum Reason {
     UnsafeString,
     /// None of the credential combinations `security` declares is present.
     MissingCredentials,
+    /// Larger than the operation's schema-derived body limit (#33).
+    BodyLimit,
     RequestTooLarge,
 }
 
@@ -331,6 +349,15 @@ impl Policy {
         self.narrows_media_types
     }
 
+    /// The matched operation and its body limit, from method and path alone,
+    /// so the transport can refuse an oversized body before reading it.
+    pub fn body_limit<'a>(&'a self, method: &Method, path: &str) -> Option<&'a Operation> {
+        let index = match_route(&self.routes, path).ok()??;
+        self.operations[index]
+            .iter()
+            .find(|operation| operation.method() == method)
+    }
+
     pub fn validate<'a>(
         &'a self,
         method: &Method,
@@ -360,6 +387,9 @@ impl Policy {
         };
         if body.len() > input::MAX_BODY {
             return deny(Reason::RequestTooLarge);
+        }
+        if body.len() > operation.body_limit {
+            return deny(Reason::BodyLimit);
         }
         if !operation
             .parameters
@@ -531,6 +561,10 @@ fn compile_operation(
         method,
         template: template.to_owned(),
         parameters,
+        body_limit: body.as_ref().map_or(input::MAX_BODY, |body| {
+            usize::try_from(body.schema.max_body)
+                .map_or(input::MAX_BODY, |max| max.min(input::MAX_BODY))
+        }),
         body,
         security,
         credential_headers,

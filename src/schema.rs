@@ -10,9 +10,9 @@ const MAX_INTEGER: i64 = 9_007_199_254_740_991;
 // Fixed ASCII patterns owned by Firewizz for formats the Draft 4 validator
 // does not enforce (uuid) or enforces with different semantics (time
 // requires an offset in RFC 3339; .NET TimeOnly and browsers send none).
-const UUID_PATTERN: &str =
+pub(crate) const UUID_PATTERN: &str =
     "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$";
-const TIME_PATTERN: &str = "^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$";
+pub(crate) const TIME_PATTERN: &str = "^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompileError {
@@ -90,6 +90,10 @@ pub(crate) enum Kind {
 pub(crate) struct Schema {
     pub(crate) kind: Kind,
     validator: jsonschema::Validator,
+    /// Largest valid JSON text, whitespace allowance included (#33).
+    pub(crate) max_body: u64,
+    /// Longest scalar parameter text, if the schema is a bounded scalar.
+    pub(crate) max_text: Option<u64>,
 }
 
 impl Schema {
@@ -153,7 +157,12 @@ impl<'a> Compiler<'a> {
             .should_validate_formats(true)
             .build(&normalized)
             .map_err(|_| CompileError::new(pointer, "invalid schema constraints"))?;
-        Ok(Schema { kind, validator })
+        Ok(Schema {
+            kind,
+            validator,
+            max_body: crate::limits::max_body(&normalized),
+            max_text: crate::limits::max_text(&normalized),
+        })
     }
 
     fn expand(

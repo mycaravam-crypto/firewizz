@@ -76,7 +76,8 @@ struct Parameter {
     schema: Schema,
 }
 
-pub(crate) struct Parameters(Vec<Parameter>);
+/// The declared parameters, and the longest query string they admit (#33).
+pub(crate) struct Parameters(Vec<Parameter>, usize);
 
 fn visible_ascii(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
@@ -140,6 +141,30 @@ pub(crate) fn cookie_values(header: Option<&http::HeaderValue>) -> Option<BTreeM
         }
     }
     Some(values)
+}
+
+/// `name=value` pairs joined by `&`: every declared query parameter at its
+/// longest text. Values are unreserved ASCII, one byte per character.
+fn max_query(parameters: &[Parameter]) -> usize {
+    let mut total = 0u64;
+    let mut count = 0u64;
+    for parameter in parameters {
+        if parameter.location != Location::Query {
+            continue;
+        }
+        let Some(text) = parameter.schema.max_text else {
+            return MAX_QUERY_BYTES;
+        };
+        count += 1;
+        total = total
+            .saturating_add(parameter.name.len() as u64 + 1)
+            .saturating_add(text);
+    }
+    if count == 0 {
+        return MAX_QUERY_BYTES;
+    }
+    let total = total.saturating_add(count - 1);
+    usize::try_from(total).map_or(MAX_QUERY_BYTES, |total| total.min(MAX_QUERY_BYTES))
 }
 
 pub(crate) fn query_values(query: Option<&str>) -> Option<BTreeMap<&str, &str>> {
@@ -299,7 +324,8 @@ impl Parameters {
                 ));
             }
         }
-        Ok(Self(parameters))
+        let max_query = max_query(&parameters);
+        Ok(Self(parameters, max_query))
     }
 
     pub(crate) fn cookie_names(&self) -> Vec<String> {
@@ -319,6 +345,9 @@ impl Parameters {
         headers: &HeaderMap,
         credentials: &[HeaderName],
     ) -> bool {
+        if query.is_some_and(|query| query.len() > self.1) {
+            return false;
+        }
         let Some(query) = query_values(query) else {
             return false;
         };
@@ -558,6 +587,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn query_length_is_bounded_by_the_declared_parameters() {
+        let doc = json!({});
+        let compile = |value: Value| {
+            Parameters::compile(
+                &mut Compiler::new(&doc),
+                "/items",
+                [("/path", None), ("/op", Some(&value))],
+            )
+            .unwrap()
+        };
+        // "q=" + 5, "&", "limit=" + 2, "&", "on=" + 5
+        let params = compile(json!([
+            {"name":"q","in":"query","schema":{"type":"string","maxLength":5}},
+            {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":10}},
+            {"name":"on","in":"query","schema":{"type":"boolean"}},
+            {"name":"X-Tenant","in":"header","schema":{"type":"string","maxLength":40}}
+        ]));
+        assert_eq!(params.1, 7 + 1 + 8 + 1 + 8);
+        let headers = HeaderMap::new();
+        assert!(params.valid("/items", Some("q=abcde&limit=10&on=false"), &headers, &[]));
+        assert!(!params.valid("/items", Some("q=abcdef&limit=10&on=false"), &headers, &[]));
+        assert_eq!(compile(json!([])).1, MAX_QUERY_BYTES);
+        let wide = compile(json!([
+            {"name":"q","in":"query","schema":{"type":"string","maxLength":65536}}
+        ]));
+        assert_eq!(wide.1, MAX_QUERY_BYTES);
     }
 
     #[test]

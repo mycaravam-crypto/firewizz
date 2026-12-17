@@ -101,6 +101,15 @@ Unsupported in this profile: pattern and every string format not listed above, s
 | Expanded schema nodes / nesting / reference chain | 4,096 / 16 / 8 |
 | YAML anchors/aliases/includes | 0 |
 
+### Per-operation limits
+
+The fixed limits above are absolute maximums and are not configurable. When the policy loads, each operation also gets tighter limits derived from its own schemas ([#33](https://github.com/mycaravam-crypto/firewizz/issues/33)); they are a function of the policy document, so the policy digest covers them:
+
+- **Body:** the largest JSON text any valid body can take, assuming the worst case for a conforming client: every string character written as a `\uXXXX\uXXXX` escape (12 bytes), keys escaped too, numbers of `type: number` up to 32 bytes, booleans and null in full, and pretty-printing with a newline and up to 8 spaces of indentation per nesting level, plus 64 bytes around the body. `maxProperties` counts only the largest members. In enforce mode a `Content-Length` above the limit is refused with `request_too_large` (413) before any body byte is read, and a chunked body as soon as it passes the limit; the event names the operation. Observe mode reads up to the fixed 1 MiB, forwards, and logs `would_block` with the same reason. Operations whose bound reaches 1 MiB, and operations without a request body (so a stray body still reports `unexpected_body`), keep the fixed 1 MiB.
+- **Query:** every declared query parameter at its longest text (`maxLength`, the fixed length of `date`, `uuid` and `time`, the longest enum value, the digits of the integer bounds, `false`), as `name=value` pairs joined by `&`. A longer query is `invalid_parameter`. The parameter count needs no separate limit: unknown and repeated query keys are already rejected.
+
+`check` reports, by method and route, the operations whose body limit falls back to the fixed 1 MiB, and the int32-only bounds (#32), at most 20 lines each. The usual remaining-risk items (strings without `maxLength`, arrays without `maxItems`, integers or numbers without bounds, and bounds above a fixed maximum such as `maxItems` over 1,024) are compile errors in this profile rather than warnings, so a compiled policy has none of them.
+
 All limits are provisional fixed safety bounds, not measured throughput or memory claims. The input visitor checks duplicate keys before inserting them into an object, including escaped JSON key aliases; malformed JSON, BOM, trailing documents and invalid UTF-8 fail. The YAML parser also receives independent structural limits.
 
 ## Validation and M3/M4 integration contract

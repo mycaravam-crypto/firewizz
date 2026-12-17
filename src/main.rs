@@ -66,6 +66,24 @@ fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
             implied.len() - MAX_WARNINGS
         );
     }
+    let fixed: Vec<_> = checked
+        .policy()
+        .operations()
+        .filter(|operation| operation.body_limit_is_fixed())
+        .collect();
+    for operation in fixed.iter().take(MAX_WARNINGS) {
+        eprintln!(
+            "warning: {} {}: the request body schema admits 1 MiB or more; the body limit falls back to the fixed 1 MiB",
+            operation.method(),
+            operation.template()
+        );
+    }
+    if fixed.len() > MAX_WARNINGS {
+        eprintln!(
+            "warning: {} more operations fall back to the fixed body limit",
+            fixed.len() - MAX_WARNINGS
+        );
+    }
     let cookies = checked.policy().declared_cookie_names();
     if !cookies.is_empty() {
         eprintln!(
