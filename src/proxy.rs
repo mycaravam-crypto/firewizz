@@ -316,6 +316,13 @@ impl Proxy {
 
         let mut request = request;
         let metadata = browser_metadata(request.headers_mut(), self.mode);
+        if self.mode == Mode::Enforce {
+            if let Some(operation) = assessment.operation {
+                filter_cookies(request.headers_mut(), operation.cookie_names());
+            } else {
+                request.headers_mut().remove("cookie");
+            }
+        }
         let (response, failure) = match self.forward(request, deadline, context).await {
             Ok(response) => (response, None),
             Err(reason) => (rejection(reason), Some(reason)),
@@ -414,6 +421,33 @@ fn browser_metadata(headers: &mut HeaderMap, mode: Mode) -> Vec<&'static str> {
         }
     }
     present
+}
+
+/// Preserve only cookies declared by the matched OpenAPI operation. Cookie
+/// syntax and declared values were validated before this point.
+fn filter_cookies(headers: &mut HeaderMap, allowed: &[String]) {
+    let Some(value) = headers.get("cookie").and_then(|value| value.to_str().ok()) else {
+        headers.remove("cookie");
+        return;
+    };
+    let kept: Vec<_> = value
+        .split(';')
+        .filter_map(|pair| {
+            let pair = pair.strip_prefix(' ').unwrap_or(pair);
+            let (name, _) = pair.split_once('=')?;
+            allowed
+                .iter()
+                .any(|allowed| allowed == name)
+                .then_some(pair)
+        })
+        .collect();
+    if kept.is_empty() {
+        headers.remove("cookie");
+    } else if let Ok(value) = HeaderValue::from_str(&kept.join("; ")) {
+        headers.insert("cookie", value);
+    } else {
+        headers.remove("cookie");
+    }
 }
 
 fn rejection(reason: Reason) -> Response<ResponseBody> {

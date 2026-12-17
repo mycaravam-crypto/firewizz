@@ -130,6 +130,17 @@ pub struct Policy {
     operations: Vec<Vec<Operation>>,
     declares_security: bool,
     narrows_media_types: bool,
+    stripped_credential_cookies: Vec<StrippedCookie>,
+}
+
+/// A cookie that an `apiKey` security scheme places in a cookie, required by
+/// operations that do not declare it as a cookie parameter: enforce mode
+/// strips it there, so the backend never sees the credential (#36).
+#[derive(Debug, PartialEq, Eq)]
+pub struct StrippedCookie {
+    pub scheme: String,
+    pub cookie: String,
+    pub operations: usize,
 }
 
 impl Policy {
@@ -225,6 +236,7 @@ impl Policy {
         let mut operations = Vec::new();
         let mut count = 0;
         let mut narrows_media_types = false;
+        let mut stripped = std::collections::BTreeMap::<(String, String), usize>::new();
         let mut declares_security = root.contains_key("security")
             || document.pointer("/components/securitySchemes").is_some();
         if let Some(security) = root.get("security") {
@@ -265,7 +277,16 @@ impl Policy {
                     &mut narrows_media_types,
                 );
                 match compiled {
-                    Ok(operation) => entries.push(operation),
+                    Ok(compiled) => {
+                        let cookies = compiled.parameters.cookie_names();
+                        let security = operation.get("security").or_else(|| root.get("security"));
+                        for (scheme, cookie) in cookie_credentials(security, document) {
+                            if !cookies.contains(&cookie) {
+                                *stripped.entry((scheme, cookie)).or_default() += 1;
+                            }
+                        }
+                        entries.push(compiled);
+                    }
                     // The schema budget is shared by the whole document; once
                     // spent, every later schema would fail the same way.
                     Err(error) if compiler.exhausted() => return Err(error),
@@ -288,11 +309,31 @@ impl Policy {
             operations,
             declares_security,
             narrows_media_types,
+            stripped_credential_cookies: stripped
+                .into_iter()
+                .map(|((scheme, cookie), operations)| StrippedCookie {
+                    scheme,
+                    cookie,
+                    operations,
+                })
+                .collect(),
         })
     }
 
     pub fn operations(&self) -> impl Iterator<Item = &Operation> {
         self.operations.iter().flatten()
+    }
+
+    pub fn declared_cookie_names(&self) -> Vec<String> {
+        let names: std::collections::BTreeSet<_> = self
+            .operations()
+            .flat_map(|operation| operation.parameters.cookie_names())
+            .collect();
+        names.into_iter().collect()
+    }
+
+    pub fn stripped_credential_cookies(&self) -> &[StrippedCookie] {
+        &self.stripped_credential_cookies
     }
 
     pub fn declares_security(&self) -> bool {
@@ -473,8 +514,10 @@ fn compile_operation(
     };
     let method = Method::from_bytes(method.to_ascii_uppercase().as_bytes())
         .map_err(|_| CompileError::new(&location, "invalid method"))?;
+    let cookie_names = parameters.cookie_names();
     let gate = ApiMethod::parse(&method)
         .and_then(|api| gate::Operation::new(api, template).ok())
+        .map(|operation| operation.with_cookie_names(cookie_names))
         .ok_or_else(|| CompileError::new(&location, "invalid operation"))?;
     Ok(Operation {
         method,
@@ -546,6 +589,28 @@ fn check_references(value: &Value, document: &Value, pointer: &str) -> Result<()
         _ => {}
     }
     Ok(())
+}
+
+/// The (scheme, cookie name) pairs of every `apiKey`-in-cookie scheme named
+/// by an effective security requirement. Requirements were checked already.
+fn cookie_credentials(security: Option<&Value>, document: &Value) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for requirement in security.and_then(Value::as_array).into_iter().flatten() {
+        for scheme in requirement.as_object().into_iter().flat_map(|r| r.keys()) {
+            let definition = document.pointer(&child("/components/securitySchemes", scheme));
+            let field = |name| definition.and_then(|d| d.get(name)).and_then(Value::as_str);
+            if field("type") == Some("apiKey")
+                && field("in") == Some("cookie")
+                && let Some(cookie) = field("name")
+            {
+                let pair = (scheme.clone(), cookie.to_owned());
+                if !found.contains(&pair) {
+                    found.push(pair);
+                }
+            }
+        }
+    }
+    found
 }
 
 fn check_security(value: &Value, document: &Value, pointer: &str) -> Result<(), CompileError> {

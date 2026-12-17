@@ -52,6 +52,23 @@ fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
         report(&error);
         ExitCode::from(INVALID_POLICY)
     })?;
+    for stripped in checked.policy().stripped_credential_cookies() {
+        eprintln!(
+            "warning: cookie {:?} of security scheme {:?} is not declared as a cookie parameter on {} operation(s) that require it; enforce mode strips it there",
+            stripped.cookie, stripped.scheme, stripped.operations
+        );
+    }
+    let cookies = checked.policy().declared_cookie_names();
+    if !cookies.is_empty() {
+        eprintln!(
+            "warning: enforce mode forwards only cookies declared by the matched operation ({}); other cookies are stripped",
+            cookies.join(", ")
+        );
+    } else if checked.policy().declares_security() {
+        eprintln!(
+            "warning: no cookie parameters declared; enforce mode strips every cookie, so cookie-based sessions or refresh tokens must be declared with in: cookie"
+        );
+    }
     if checked.policy().declares_security() {
         eprintln!("warning: authentication and authorization remain the backend's responsibility");
     }

@@ -13,6 +13,50 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+#[test]
+fn enforce_cookie_filter_keeps_only_declared_names() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "cookie",
+        "session=abc; tracking=xyz; theme=dark".parse().unwrap(),
+    );
+    filter_cookies(&mut headers, &["session".to_owned(), "theme".to_owned()]);
+    assert_eq!(headers.get("cookie").unwrap(), "session=abc; theme=dark");
+    filter_cookies(&mut headers, &[]);
+    assert!(!headers.contains_key("cookie"));
+}
+
+struct CookiePolicy {
+    get: Operation,
+}
+
+impl CookiePolicy {
+    fn new() -> Self {
+        Self {
+            get: Operation::new(ApiMethod::Get, "/cookies")
+                .unwrap()
+                .with_cookie_names(vec!["session".to_owned()]),
+        }
+    }
+}
+
+impl RequestPolicy for CookiePolicy {
+    fn digest(&self) -> PolicyDigest {
+        PolicyDigest::new([0xcd; 32])
+    }
+
+    fn validate(&self, request: &Request<Bytes>) -> Verdict<'_> {
+        if request.method() == Method::GET && request.uri().path() == "/cookies" {
+            Verdict::Allow(&self.get)
+        } else {
+            Verdict::Deny {
+                operation: None,
+                reason: PolicyRejection::UnknownRoute,
+            }
+        }
+    }
+}
+
 struct FixturePolicy {
     get: Operation,
     post: Operation,
@@ -259,6 +303,31 @@ fn json_post(body: &str) -> Vec<u8> {
         body.len()
     )
     .into_bytes()
+}
+
+#[tokio::test]
+async fn cookie_forwarding_is_operation_allowlisted_only_in_enforce_mode() {
+    for (mode, expected) in [
+        (Mode::Enforce, "session=abc"),
+        (
+            Mode::Observe,
+            "session=abc; refreshToken=secret; tracking=xyz",
+        ),
+    ] {
+        let backend = Backend::start().await;
+        let proxy = Running::start_with(
+            Arc::new(CookiePolicy::new()),
+            backend.address,
+            mode,
+            Limits::default(),
+        )
+        .await;
+        let request = b"GET /cookies HTTP/1.1\r\nHost: public.test\r\nCookie: session=abc; refreshToken=secret; tracking=xyz\r\n\r\n";
+        assert_status(&exchange(proxy.address, request).await, 200);
+        let forwarded = backend.requests.lock().unwrap()[0].headers["cookie"].clone();
+        assert_eq!(forwarded, expected);
+        proxy.stop().await;
+    }
 }
 
 #[tokio::test]
