@@ -18,7 +18,7 @@ Firewizz readiness is `firewizz health` ([#31](https://github.com/mycaravam-cryp
 
 Use the integrated binary and the same representative backend for direct and proxied runs. Record exact commit, lockfile, compiler, host/kernel, CPU, memory, payload, offered request rate, concurrency, error rate and keep-alive behavior. Use an open-loop load generator such as wrk2; report p50/p95/p99, throughput, peak RSS and stripped binary size. Compare identical workloads and report proxied minus direct latency. Exercise small, typical and near-limit bodies, concurrency 1/8/32, slow clients and saturated connections. Retain raw aggregate results, not request payloads or credentials.
 
-The fixture backend is for smoke testing only, not a performance baseline. Numeric release budgets remain unset until measurements exist. Fuzzing and real-backend parser differential verification remain separate M5 tasks.
+The fixture backend is for smoke testing only, not a performance baseline. `tools/benchmark/run.sh` implements this protocol on loopback with its own backend and policy; the first results and the release budgets are in [m5-budgets.md](decisions/m5-budgets.md). Slow-client and saturation behavior is covered by the loopback tests rather than the benchmark. Fuzzing and real-backend parser differential verification remain separate M5 tasks.
 
 ## Additional resilience evidence
 

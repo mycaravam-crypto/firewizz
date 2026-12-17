@@ -44,6 +44,13 @@ jobs:
           printf '### Release binary footprint\n\nTarget: x86_64-unknown-linux-gnu\n\nStripped executable: %s bytes\n' "$bytes" >> "$GITHUB_STEP_SUMMARY"
           printf 'Binary size: %s bytes\n' "$bytes"
           "$binary" --version
+          # Release budget, docs/decisions/m5-budgets.md (#5). Raise it only
+          # with a recorded reason, never to make an unexplained increase pass.
+          budget=8000000
+          if (( bytes > budget )); then
+            printf '::error::stripped binary %s bytes exceeds the %s byte budget\n' "$bytes" "$budget"
+            exit 1
+          fi
   compose-smoke:
     # Builds the container and runs the real serve command and policy behind
     # Caddy on isolated Compose networks (see docs/DEPLOYMENT-VERIFICATION.md).
