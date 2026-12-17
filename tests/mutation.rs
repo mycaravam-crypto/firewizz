@@ -86,15 +86,24 @@ fn tenant_headers() -> HeaderMap {
     headers
 }
 
-/// The example Item schema, restated independently of the compiler.
+/// The example Item schema, restated independently of the compiler, plus the
+/// control and direction-override part of the safe-string default (#37).
 fn conforming_item(value: &Value) -> bool {
     let Some(item) = value.as_object() else {
         return false;
     };
+    let safe = |s: &str| {
+        s.chars().all(|c| {
+            (c >= ' ' || c == '\t' || c == '\n')
+                && !('\u{7f}'..='\u{9f}').contains(&c)
+                && !('\u{202a}'..='\u{202e}').contains(&c)
+                && !('\u{2066}'..='\u{2069}').contains(&c)
+        })
+    };
     let text = |value: &Value, max: usize| {
         value
             .as_str()
-            .is_some_and(|s| (1..=max).contains(&s.chars().count()))
+            .is_some_and(|s| (1..=max).contains(&s.chars().count()) && safe(s))
     };
     item.keys()
         .all(|key| matches!(key.as_str(), "name" | "quantity" | "tags"))
@@ -106,9 +115,10 @@ fn conforming_item(value: &Value) -> bool {
         && item.get("tags").is_none_or(|tags| {
             tags.as_array().is_some_and(|tags| {
                 tags.len() <= 4
-                    && tags
-                        .iter()
-                        .all(|tag| tag.as_str().is_some_and(|s| s.chars().count() <= 16))
+                    && tags.iter().all(|tag| {
+                        tag.as_str()
+                            .is_some_and(|s| s.chars().count() <= 16 && safe(s))
+                    })
             })
         })
 }

@@ -57,6 +57,7 @@ fn verdict(decision: Decision<'_>) -> Verdict<'_> {
         Reason::InvalidHeader => PolicyRejection::InvalidHeader,
         Reason::InvalidMediaType => PolicyRejection::InvalidMediaType,
         Reason::InvalidJson => PolicyRejection::InvalidJson,
+        Reason::UnsafeString => PolicyRejection::UnsafeString,
         Reason::InvalidPath | Reason::UnexpectedBody | Reason::MissingBody => {
             PolicyRejection::InvalidRequest
         }

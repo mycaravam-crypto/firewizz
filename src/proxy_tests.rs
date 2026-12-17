@@ -1013,6 +1013,38 @@ async fn malformed_infrastructure_headers_are_denied_as_invalid_header() {
     }
 }
 
+#[tokio::test]
+async fn unsafe_body_strings_are_denied_as_unsafe_string() {
+    let body = r#"{"name":"invoice\u202Efdp.exe","quantity":1}"#;
+    let request = format!(
+        "POST /api/items HTTP/1.1\r\nHost: app.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    for mode in [Mode::Enforce, Mode::Observe] {
+        let backend = Backend::start().await;
+        let proxy =
+            Running::start_with(compiled_example(), backend.address, mode, Limits::default()).await;
+        let status = if mode == Mode::Enforce { 400 } else { 200 };
+        assert_status(&exchange(proxy.address, request.as_bytes()).await, status);
+        let events = proxy.stop().await;
+        let event = events.iter().find(|e| e["kind"] == "request").unwrap();
+        assert_eq!(event["reason"], "unsafe_string");
+        assert_eq!(event["operation"], "/api/items");
+        let decision = if mode == Mode::Enforce {
+            "block"
+        } else {
+            "would_block"
+        };
+        assert_eq!(event["decision"], decision);
+        let forwarded = usize::from(mode == Mode::Observe);
+        assert_eq!(backend.accepted(), forwarded);
+        let serialized = serde_json::to_string(&events).unwrap();
+        for excerpt in ["invoice", "fdp", "202E", "\u{202E}"] {
+            assert!(!serialized.contains(excerpt), "{excerpt}");
+        }
+    }
+}
+
 const EXAMPLE_SPEC: &str = include_str!("../examples/openapi.yaml");
 
 /// The example policy without its `POST /items` operation.

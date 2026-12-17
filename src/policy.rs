@@ -56,6 +56,8 @@ pub enum Reason {
     UnexpectedBody,
     MissingBody,
     BodySchemaViolation,
+    /// A body string or key breaks the safe-string default (#37).
+    UnsafeString,
     RequestTooLarge,
 }
 
@@ -406,6 +408,9 @@ impl Policy {
             Err(InputError::Size) => return deny(Reason::RequestTooLarge),
             Err(InputError::Syntax) => return deny(Reason::InvalidJson),
         };
+        if !crate::text::safe_json(&value) {
+            return deny(Reason::UnsafeString);
+        }
         if !contract.schema.valid(&value) {
             return deny(Reason::BodySchemaViolation);
         }

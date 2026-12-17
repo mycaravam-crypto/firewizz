@@ -258,6 +258,56 @@ fn policy_rejects_unsupported_and_ambiguous_contracts_at_startup() {
 }
 
 #[test]
+fn body_strings_and_keys_follow_the_safe_string_default() {
+    let spec = json_policy(json!({
+        "type":"object","additionalProperties":false,
+        "properties":{
+            "note":{"type":"string","maxLength":64},
+            "more":{"type":"string","maxLength":64}
+        }
+    }));
+    let policy = Policy::compile(&serde_json::to_vec(&spec).unwrap()).unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", HeaderValue::from_static("application/json"));
+    let validate =
+        |body: &str| policy.validate(&Method::POST, "/items", None, &headers, body.as_bytes());
+    for body in [
+        r#"{"note":"Grüße aus Köln, 東京"}"#,
+        r#"{"note":"tab\there","more":"line\nnext"}"#,
+        r#"{"note":"Zo\u00eb"}"#,
+    ] {
+        expect_allowed(validate(body), "/items", Method::POST);
+    }
+    for body in [
+        r#"{"note":"nul\u0000"}"#,
+        r#"{"note":"cr\r\n"}"#,
+        r#"{"note":"\u001b[2J"}"#,
+        r#"{"note":"c1\u0085"}"#,
+        r#"{"note":"invoice\u202Efdp.exe"}"#,
+        r#"{"note":"\u2066isolate\u2069"}"#,
+        r#"{"note":"\ufdd0"}"#,
+        r#"{"note":"\uffff"}"#,
+        r#"{"note":"\ud83f\udfff"}"#,
+        r#"{"note":"e\u0301"}"#,
+        r#"{"e\u0301":"key"}"#,
+        r#"{"k\u0000":"key"}"#,
+    ] {
+        expect_denied(validate(body), Reason::UnsafeString);
+    }
+    // A lone surrogate is not text: the strict JSON parser rejects it.
+    for body in [r#"{"note":"\ud800"}"#, r#"{"note":"\udc00x"}"#] {
+        expect_denied(validate(body), Reason::InvalidJson);
+    }
+    // The safe-string check runs before the schema, so unsafe text in a
+    // property the schema would also reject still reports unsafe_string.
+    expect_denied(validate(r#"{"undeclared":"\u202E"}"#), Reason::UnsafeString);
+    expect_denied(
+        validate(r#"{"undeclared":"x"}"#),
+        Reason::BodySchemaViolation,
+    );
+}
+
+#[test]
 fn security_declarations_are_explicitly_backend_owned() {
     let mut spec = json_policy(json!({"type":"string","maxLength":5}));
     spec["components"] = json!({"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}}});

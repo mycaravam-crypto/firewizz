@@ -30,3 +30,4 @@ serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync", "signal"] }
 toml = "=1.2.3"
+unicode-normalization = { version = "=0.1.26", default-features = false }

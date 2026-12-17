@@ -15,4 +15,5 @@ pub mod reload;
 mod response;
 pub mod route;
 mod schema;
+mod text;
 mod transport;
