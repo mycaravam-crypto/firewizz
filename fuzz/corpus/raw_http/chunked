@@ -1,0 +1,9 @@
+POST /api/items HTTP/1.1
+Host: app.example
+Content-Type: application/json
+Transfer-Encoding: chunked
+
+19
+{"name":"a","quantity":1}
+0
+

@@ -1,0 +1,6 @@
+# Pinned nightly for cargo-fuzz (libFuzzer and sanitizer flags need it). Only
+# the fuzz crate uses it; the release build stays on the stable toolchain.
+[toolchain]
+channel = "nightly-2026-12-01"
+profile = "minimal"
+components = ["llvm-tools"]

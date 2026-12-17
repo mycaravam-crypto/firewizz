@@ -1,0 +1,58 @@
+# Coverage-guided fuzzing (#5). A separate crate and workspace on its own
+# pinned nightly toolchain (rust-toolchain.toml here), so the release build
+# keeps its stable toolchain and dependency set. See docs/TESTING.md.
+[package]
+name = "firewizz-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+firewizz = { path = ".." }
+# The same pinned versions as the firewizz crate, for the shared oracles.
+bytes = "=1.12.2"
+http = "=1.5.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.12.0", features = ["http1", "server"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
+serde_json = "=1.0.157"
+tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "time"] }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "policy_compile"
+path = "fuzz_targets/policy_compile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_body"
+path = "fuzz_targets/request_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "path_query"
+path = "fuzz_targets/path_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "raw_http"
+path = "fuzz_targets/raw_http.rs"
+test = false
+doc = false
+bench = false

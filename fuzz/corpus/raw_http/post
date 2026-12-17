@@ -1,0 +1,6 @@
+POST /api/items HTTP/1.1
+Host: app.example
+Content-Type: application/json
+Content-Length: 38
+
+{"name":"a","quantity":1,"tags":["a"]}
