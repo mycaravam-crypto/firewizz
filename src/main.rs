@@ -19,6 +19,8 @@ const HELP: &str = concat!(
 const RUNTIME_FAILURE: u8 = 1;
 const USAGE_ERROR: u8 = 2;
 const INVALID_POLICY: u8 = 3;
+/// Each kind of `check` warning prints at most this many lines (#32).
+const MAX_WARNINGS: usize = 20;
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(500);
 /// Bounded wait for queued events after the listener has drained.
 const EVENT_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -56,6 +58,18 @@ fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
         eprintln!(
             "warning: cookie {:?} of security scheme {:?} is not declared as a cookie parameter on {} operation(s) that require it; enforce mode strips it there",
             stripped.cookie, stripped.scheme, stripped.operations
+        );
+    }
+    let implied = checked.policy().implied_bounds();
+    for pointer in implied.iter().take(MAX_WARNINGS) {
+        eprintln!(
+            "warning: {pointer}: format int32 is the only bound; values outside the 32-bit range are rejected"
+        );
+    }
+    if implied.len() > MAX_WARNINGS {
+        eprintln!(
+            "warning: {} more int32-only bounds omitted",
+            implied.len() - MAX_WARNINGS
         );
     }
     let cookies = checked.policy().declared_cookie_names();

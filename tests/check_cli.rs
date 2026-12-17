@@ -129,6 +129,35 @@ fn check_warns_about_credential_cookies_enforce_mode_strips() {
 }
 
 #[test]
+fn check_warns_about_int32_only_bounds_within_a_bound() {
+    let fixture = Fixture::new();
+    let mut properties = String::new();
+    for index in 0..22 {
+        properties.push_str(&format!(
+            "                p{index:02}:\n                  type: integer\n                  format: int32\n"
+        ));
+    }
+    fs::write(
+        fixture.0.join("openapi.yaml"),
+        format!(
+            "openapi: 3.0.3\ninfo:\n  title: t\n  version: '1'\npaths:\n  /a:\n    post:\n      requestBody:\n        content:\n          application/json:\n            schema:\n              type: object\n              additionalProperties: false\n              properties:\n                bounded:\n                  type: integer\n                  format: int32\n                  minimum: 0\n                  maximum: 5\n{properties}      responses:\n        '200':\n          description: ok\n"
+        ),
+    )
+    .unwrap();
+    let output = fixture.check();
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let lines: Vec<_> = stderr.lines().collect();
+    assert_eq!(lines.len(), 21, "{stderr}");
+    assert_eq!(
+        lines[0],
+        "warning: /paths/~1a/post/requestBody/content/application~1json/schema/properties/p00: format int32 is the only bound; values outside the 32-bit range are rejected"
+    );
+    assert!(!stderr.contains("properties/bounded"), "{stderr}");
+    assert_eq!(lines[20], "warning: 2 more int32-only bounds omitted");
+}
+
+#[test]
 fn check_lists_every_policy_error_with_its_pointer() {
     let fixture = Fixture::new();
     let mut paths = String::new();
