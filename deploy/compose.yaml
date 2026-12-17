@@ -41,7 +41,7 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     ports:
-      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:18443:8443"
     networks: [edge, firewall]
 networks:
   edge: {}
