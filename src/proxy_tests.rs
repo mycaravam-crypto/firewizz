@@ -1045,6 +1045,69 @@ async fn unsafe_body_strings_are_denied_as_unsafe_string() {
     }
 }
 
+#[tokio::test]
+async fn secured_operations_require_and_forward_declared_credentials() {
+    let spec = br#"{
+        "openapi":"3.0.3","info":{"title":"t","version":"1"},
+        "components":{"securitySchemes":{
+            "key":{"type":"apiKey","in":"header","name":"X-Api-Key"},
+            "session":{"type":"apiKey","in":"cookie","name":"sid"}
+        }},
+        "security":[{"key":[]},{"session":[]}],
+        "paths":{"/me":{"get":{"responses":{"200":{"description":"ok"}}}}}
+    }"#;
+    let policy: Arc<dyn RequestPolicy> = Arc::new(crate::enforcement::CompiledPolicy::new(
+        crate::policy::Policy::compile(spec).unwrap(),
+        [0xab; 32],
+    ));
+    let bare = b"GET /me HTTP/1.1\r\nHost: app.example\r\n\r\n";
+    let keyed = b"GET /me HTTP/1.1\r\nHost: app.example\r\nX-Api-Key: key-secret-1\r\n\r\n";
+    let cookied =
+        b"GET /me HTTP/1.1\r\nHost: app.example\r\nCookie: tracking=t1; sid=sid-secret-2\r\n\r\n";
+    for mode in [Mode::Enforce, Mode::Observe] {
+        let backend = Backend::start().await;
+        let proxy =
+            Running::start_with(policy.clone(), backend.address, mode, Limits::default()).await;
+        let missing = if mode == Mode::Enforce { 401 } else { 200 };
+        assert_status(&exchange(proxy.address, bare).await, missing);
+        assert_status(&exchange(proxy.address, keyed).await, 200);
+        assert_status(&exchange(proxy.address, cookied).await, 200);
+        let events = proxy.stop().await;
+        let reasons: Vec<_> = events
+            .iter()
+            .filter(|e| e["kind"] == "request")
+            .map(|e| (e["decision"].clone(), e["reason"].clone()))
+            .collect();
+        let missing = if mode == Mode::Enforce {
+            "block"
+        } else {
+            "would_block"
+        };
+        assert_eq!(
+            reasons,
+            [
+                (json!(missing), json!("missing_credentials")),
+                (json!("allow"), json!("allowed")),
+                (json!("allow"), json!("allowed")),
+            ]
+        );
+        let recorded = backend.requests.lock().unwrap();
+        let (key, cookie) = (&recorded[recorded.len() - 2], &recorded[recorded.len() - 1]);
+        assert_eq!(key.headers["x-api-key"], "key-secret-1");
+        let expected = if mode == Mode::Enforce {
+            "sid=sid-secret-2"
+        } else {
+            "tracking=t1; sid=sid-secret-2"
+        };
+        assert_eq!(cookie.headers["cookie"], expected);
+        drop(recorded);
+        let serialized = serde_json::to_string(&events).unwrap();
+        for secret in ["key-secret-1", "sid-secret-2", "tracking"] {
+            assert!(!serialized.contains(secret), "{secret}");
+        }
+    }
+}
+
 const EXAMPLE_SPEC: &str = include_str!("../examples/openapi.yaml");
 
 /// The example policy without its `POST /items` operation.

@@ -82,7 +82,24 @@ fn visible_ascii(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
-fn unreserved(text: &str) -> bool {
+/// Names an application cannot declare: infrastructure headers, and fields
+/// the transport owns or removes before validation.
+pub(crate) fn infrastructure_or_reserved(header: &HeaderName) -> bool {
+    INFRASTRUCTURE.contains(&header.as_str())
+        || matches!(
+            header.as_str(),
+            "connection"
+                | "transfer-encoding"
+                | "upgrade"
+                | "trailer"
+                | "expect"
+                | "forwarded"
+                | "x-real-ip"
+        )
+        || header.as_str().starts_with("x-forwarded-")
+}
+
+pub(crate) fn unreserved(text: &str) -> bool {
     !text.is_empty()
         && text
             .bytes()
@@ -102,7 +119,7 @@ fn cookie_octets(value: &str) -> bool {
     })
 }
 
-fn cookie_values(header: Option<&http::HeaderValue>) -> Option<BTreeMap<&str, &str>> {
+pub(crate) fn cookie_values(header: Option<&http::HeaderValue>) -> Option<BTreeMap<&str, &str>> {
     let mut values = BTreeMap::new();
     let Some(header) = header else {
         return Some(values);
@@ -125,7 +142,7 @@ fn cookie_values(header: Option<&http::HeaderValue>) -> Option<BTreeMap<&str, &s
     Some(values)
 }
 
-fn query_values(query: Option<&str>) -> Option<BTreeMap<&str, &str>> {
+pub(crate) fn query_values(query: Option<&str>) -> Option<BTreeMap<&str, &str>> {
     let mut values = BTreeMap::new();
     if let Some(query) = query {
         if query.len() > MAX_QUERY_BYTES || query.is_empty() {
@@ -210,19 +227,7 @@ impl Parameters {
                     "header" => {
                         let header = HeaderName::from_bytes(name.as_bytes())
                             .map_err(|_| CompileError::new(&pointer, "invalid header name"))?;
-                        if INFRASTRUCTURE.contains(&header.as_str())
-                            || matches!(
-                                header.as_str(),
-                                "connection"
-                                    | "transfer-encoding"
-                                    | "upgrade"
-                                    | "trailer"
-                                    | "expect"
-                                    | "forwarded"
-                                    | "x-real-ip"
-                            )
-                            || header.as_str().starts_with("x-forwarded-")
-                        {
+                        if infrastructure_or_reserved(&header) {
                             return Err(CompileError::new(
                                 &pointer,
                                 "reserved infrastructure header",
@@ -305,7 +310,15 @@ impl Parameters {
             .collect()
     }
 
-    pub(crate) fn valid(&self, path: &str, query: Option<&str>, headers: &HeaderMap) -> bool {
+    /// `credentials` are the operation's `apiKey` header names (#39): admitted
+    /// like declared headers, with a visible-ASCII value of bounded length.
+    pub(crate) fn valid(
+        &self,
+        path: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        credentials: &[HeaderName],
+    ) -> bool {
         let Some(query) = query_values(query) else {
             return false;
         };
@@ -324,9 +337,19 @@ impl Parameters {
             if headers.get_all(name).iter().count() != 1
                 || (!INFRASTRUCTURE.contains(&name.as_str())
                     && !crate::forwarding::TRUSTED_HEADERS.contains(&name.as_str())
+                    && !credentials.contains(name)
                     && !self.0.iter().any(|parameter| {
                         matches!(&parameter.location, Location::Header(header) if header == name)
                     }))
+            {
+                return false;
+            }
+        }
+        for name in credentials {
+            if let Some(value) = headers.get(name)
+                && !value.to_str().is_ok_and(|value| {
+                    value.len() <= crate::security::MAX_CREDENTIAL_HEADER && visible_ascii(value)
+                })
             {
                 return false;
             }
@@ -387,7 +410,7 @@ mod tests {
         .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert("x-tenant", HeaderValue::from_static("alpha"));
-        assert!(params.valid("/items/1", Some("limit=10"), &headers));
+        assert!(params.valid("/items/1", Some("limit=10"), &headers, &[]));
         for query in [
             "limit=0",
             "limit=11",
@@ -399,13 +422,16 @@ mod tests {
             "limit=+1",
             "",
         ] {
-            assert!(!params.valid("/items/1", Some(query), &headers), "{query}");
+            assert!(
+                !params.valid("/items/1", Some(query), &headers, &[]),
+                "{query}"
+            );
         }
-        assert!(!params.valid("/items/100", None, &headers));
+        assert!(!params.valid("/items/100", None, &headers, &[]));
         headers.append("x-tenant", HeaderValue::from_static("beta"));
-        assert!(!params.valid("/items/1", None, &headers));
+        assert!(!params.valid("/items/1", None, &headers, &[]));
         headers.remove("x-tenant");
-        assert!(!params.valid("/items/1", None, &headers));
+        assert!(!params.valid("/items/1", None, &headers, &[]));
     }
 
     #[test]
@@ -444,9 +470,9 @@ mod tests {
         ] {
             headers.insert(name, HeaderValue::from_static(value));
         }
-        assert!(params.valid("/items", None, &headers));
+        assert!(params.valid("/items", None, &headers, &[]));
         headers.append("origin", HeaderValue::from_static("https://other.example"));
-        assert!(!params.valid("/items", None, &headers));
+        assert!(!params.valid("/items", None, &headers, &[]));
         let declared =
             json!([{"name":"Origin","in":"header","schema":{"type":"string","maxLength":5}}]);
         assert!(
@@ -478,13 +504,13 @@ mod tests {
             "cookie",
             "session=abc; theme=dark; tracking=x".parse().unwrap(),
         );
-        assert!(params.valid("/items", None, &headers));
+        assert!(params.valid("/items", None, &headers, &[]));
         headers.insert("cookie", "session=abc; theme=blue".parse().unwrap());
-        assert!(!params.valid("/items", None, &headers));
+        assert!(!params.valid("/items", None, &headers, &[]));
         headers.insert("cookie", "theme=dark".parse().unwrap());
-        assert!(!params.valid("/items", None, &headers));
+        assert!(!params.valid("/items", None, &headers, &[]));
         headers.insert("cookie", "session=abc; session=def".parse().unwrap());
-        assert!(!params.valid("/items", None, &headers));
+        assert!(!params.valid("/items", None, &headers, &[]));
     }
 
     #[test]
@@ -514,10 +540,10 @@ mod tests {
             "e\u{0301}",
         ];
         let empty = HeaderMap::new();
-        assert!(params.valid("/items", Some("q=ok"), &empty));
+        assert!(params.valid("/items", Some("q=ok"), &empty, &[]));
         for text in unsafe_text {
             assert!(
-                !params.valid("/items", Some(&format!("q={text}")), &empty),
+                !params.valid("/items", Some(&format!("q={text}")), &empty, &[]),
                 "{text:?}"
             );
             for (name, value) in [("x-note", text.to_owned()), ("cookie", format!("c={text}"))] {
@@ -526,7 +552,10 @@ mod tests {
                 };
                 let mut headers = HeaderMap::new();
                 headers.insert(name, value);
-                assert!(!params.valid("/items", None, &headers), "{name}: {text:?}");
+                assert!(
+                    !params.valid("/items", None, &headers, &[]),
+                    "{name}: {text:?}"
+                );
             }
         }
     }

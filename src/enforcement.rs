@@ -58,6 +58,7 @@ fn verdict(decision: Decision<'_>) -> Verdict<'_> {
         Reason::InvalidMediaType => PolicyRejection::InvalidMediaType,
         Reason::InvalidJson => PolicyRejection::InvalidJson,
         Reason::UnsafeString => PolicyRejection::UnsafeString,
+        Reason::MissingCredentials => PolicyRejection::MissingCredentials,
         Reason::InvalidPath | Reason::UnexpectedBody | Reason::MissingBody => {
             PolicyRejection::InvalidRequest
         }

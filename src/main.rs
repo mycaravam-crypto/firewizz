@@ -54,12 +54,6 @@ fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
         report(&error);
         ExitCode::from(INVALID_POLICY)
     })?;
-    for stripped in checked.policy().stripped_credential_cookies() {
-        eprintln!(
-            "warning: cookie {:?} of security scheme {:?} is not declared as a cookie parameter on {} operation(s) that require it; enforce mode strips it there",
-            stripped.cookie, stripped.scheme, stripped.operations
-        );
-    }
     let implied = checked.policy().implied_bounds();
     for pointer in implied.iter().take(MAX_WARNINGS) {
         eprintln!(
@@ -75,16 +69,18 @@ fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
     let cookies = checked.policy().declared_cookie_names();
     if !cookies.is_empty() {
         eprintln!(
-            "warning: enforce mode forwards only cookies declared by the matched operation ({}); other cookies are stripped",
+            "warning: enforce mode forwards only cookies the matched operation declares as parameters or apiKey security schemes ({}); other cookies are stripped",
             cookies.join(", ")
         );
     } else if checked.policy().declares_security() {
         eprintln!(
-            "warning: no cookie parameters declared; enforce mode strips every cookie, so cookie-based sessions or refresh tokens must be declared with in: cookie"
+            "warning: no cookies declared; enforce mode strips every cookie, so declare session or refresh-token cookies as in: cookie parameters or apiKey security schemes"
         );
     }
     if checked.policy().declares_security() {
-        eprintln!("warning: authentication and authorization remain the backend's responsibility");
+        eprintln!(
+            "warning: security is enforced as credential presence only; validity, authentication and authorization remain the backend's responsibility"
+        );
     }
     if checked.policy().narrows_media_types() {
         eprintln!(

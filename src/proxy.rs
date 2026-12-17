@@ -457,6 +457,8 @@ fn rejection(reason: Reason) -> Response<ResponseBody> {
         Reason::InvalidMediaType | Reason::UnsupportedEncoding => {
             StatusCode::UNSUPPORTED_MEDIA_TYPE
         }
+        // The status the backend would give, so client login flows still work.
+        Reason::MissingCredentials => StatusCode::UNAUTHORIZED,
         Reason::RequestTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         Reason::UriTooLong => StatusCode::URI_TOO_LONG,
         Reason::HeadersTooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
