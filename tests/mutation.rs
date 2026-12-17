@@ -194,3 +194,120 @@ fn paths_and_queries() {
         },
     );
 }
+
+/// A local backend that records every request Firewizz forwards.
+struct Recorder {
+    address: std::net::SocketAddr,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<http::Request<bytes::Bytes>>>>,
+}
+
+async fn recorder() -> Recorder {
+    use http_body_util::BodyExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let records = std::sync::Arc::clone(&seen);
+    tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let records = std::sync::Arc::clone(&records);
+            tokio::spawn(async move {
+                let service = hyper::service::service_fn(
+                    move |request: http::Request<hyper::body::Incoming>| {
+                        let records = std::sync::Arc::clone(&records);
+                        async move {
+                            let (parts, body) = request.into_parts();
+                            let body = body.collect().await?.to_bytes();
+                            records
+                                .lock()
+                                .unwrap()
+                                .push(http::Request::from_parts(parts, body));
+                            Ok::<_, hyper::Error>(http::Response::new(http_body_util::Full::new(
+                                bytes::Bytes::from_static(b"ok"),
+                            )))
+                        }
+                    },
+                );
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(socket), service)
+                    .await;
+            });
+        }
+    });
+    Recorder { address, seen }
+}
+
+/// Raw request bytes through the real listener and transport (#5). Whatever
+/// reaches the backend must be a request the policy allows, and every
+/// exchange must end within a bound: no hang, no smuggled second request.
+#[test]
+#[ignore = "bounded mutation campaign; run explicitly"]
+fn raw_http_requests() {
+    use firewizz::config::Mode;
+    use firewizz::enforcement::CompiledPolicy;
+    use firewizz::proxy::{Proxy, Upstream};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let policy = Policy::compile(SPEC).unwrap();
+    let (address, seen, proxy) = runtime.block_on(async {
+        let backend = recorder().await;
+        let upstream = Upstream::parse(&format!("http://{}", backend.address)).unwrap();
+        let compiled = Arc::new(CompiledPolicy::new(Policy::compile(SPEC).unwrap(), [1; 32]));
+        let (proxy, events) =
+            Proxy::new(upstream, compiled, Mode::Enforce, None, std::io::sink()).unwrap();
+        let proxy = Arc::new(proxy);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(Arc::clone(&proxy).serve(listener, std::future::pending()));
+        (address, backend.seen, (proxy, events))
+    });
+    let fixtures: [&[u8]; 3] = [
+        b"GET /api/items/7?verbose=true HTTP/1.1\r\nHost: app.example\r\nX-Tenant: alpha\r\n\r\n",
+        b"POST /api/items HTTP/1.1\r\nHost: app.example\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"name\":\"a\",\"quantity\":1,\"tags\":[\"a\"]}",
+        b"POST /api/items HTTP/1.1\r\nHost: app.example\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n19\r\n{\"name\":\"a\",\"quantity\":1}\r\n0\r\n\r\n",
+    ];
+    campaign(0x4567_89ab, &fixtures, |inputs| {
+        runtime.block_on(async {
+            for input in inputs {
+                let before = seen.lock().unwrap().len();
+                let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+                // A half-close ends truncated input at once instead of after
+                // the header or body timeout.
+                let _ = socket.write_all(input).await;
+                let _ = socket.shutdown().await;
+                let mut response = Vec::new();
+                let read =
+                    tokio::time::timeout(Duration::from_secs(3), socket.read_to_end(&mut response))
+                        .await;
+                assert!(read.is_ok(), "exchange did not end within 3 s");
+                let seen = seen.lock().unwrap();
+                assert!(seen.len() <= before + 1, "more than one request forwarded");
+                for request in &seen[before..] {
+                    let uri = request.uri();
+                    let decision = policy.validate(
+                        request.method(),
+                        uri.path(),
+                        uri.query(),
+                        request.headers(),
+                        request.body(),
+                    );
+                    assert!(
+                        matches!(decision, Decision::Allow(_)),
+                        "forwarded a request the policy denies: {request:?}"
+                    );
+                }
+            }
+        });
+    });
+    // The oracle must have seen real traffic, not only rejections.
+    let forwarded = seen.lock().unwrap().len();
+    eprintln!("raw_http_requests forwarded={forwarded}");
+    assert!(forwarded > 0);
+    drop(proxy.0);
+    drop(runtime);
+    let _ = proxy.1.finish(Duration::from_secs(2));
+}
