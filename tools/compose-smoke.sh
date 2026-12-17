@@ -33,14 +33,33 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 [[ -n "$id" && "$(docker inspect --format '{{.State.Health.Status}}' "$id")" == healthy ]]
-url=http://127.0.0.1:18080
+# The edge terminates TLS with a certificate from Caddy's local CA. Trust only
+# that CA, so every request below is verified TLS: client -> TLS -> Firewizz -> API.
+url=https://localhost:18443
+# The port is published on IPv4 loopback only.
+pin=localhost:18443:127.0.0.1
+ca="$FIREWIZZ_FILES/edge-root.crt"
 ready=0
 for _ in $(seq 1 30); do
-  if curl --silent --fail --max-time 2 "$url/health" >/dev/null; then ready=1; break; fi
+  if docker compose exec -T edge cat /data/caddy/pki/authorities/local/root.crt >"$ca" 2>/dev/null &&
+    curl --silent --fail --max-time 2 --resolve "$pin" --cacert "$ca" "$url/health" >/dev/null; then
+    ready=1
+    break
+  fi
   sleep 1
 done
 [[ "$ready" == 1 ]] || { docker compose logs; exit 1; }
-code() { curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "$@"; }
+code() { curl --silent --show-error --max-time 20 --resolve "$pin" --cacert "$ca" --output /dev/null --write-out '%{http_code}' "$@"; }
+# Without the local CA the certificate is refused: no fallback to unverified TLS.
+if curl --silent --max-time 5 --resolve "$pin" --output /dev/null "$url/health"; then
+  echo "edge certificate accepted without the local CA" >&2
+  exit 1
+fi
+# The edge publishes only its TLS port.
+if curl --silent --max-time 5 --output /dev/null http://127.0.0.1:18080/health; then
+  echo "plaintext HTTP reachable on the host" >&2
+  exit 1
+fi
 [[ "$(code -H 'Content-Type: application/json' --data '{"name":"ok"}' "$url/items")" == 200 ]]
 before=$(docker compose logs --no-color api | grep -c 'received POST')
 [[ "$before" == 1 ]]
@@ -60,8 +79,8 @@ seen=${seen#received GET }
 client=$(jq -r '."X-Forwarded-For"' <<<"$seen")
 [[ "$client" =~ ^[0-9]+(\.[0-9]+){3}$ ]]
 [[ "$client" != "$spoof" ]]
-[[ "$(jq -r '."X-Forwarded-Proto"' <<<"$seen")" == http ]]
-[[ "$(jq -r '."X-Forwarded-Host"' <<<"$seen")" == 127.0.0.1:18080 ]]
+[[ "$(jq -r '."X-Forwarded-Proto"' <<<"$seen")" == https ]]
+[[ "$(jq -r '."X-Forwarded-Host"' <<<"$seen")" == localhost:18443 ]]
 for header in X-Forwarded-Port X-Real-IP Forwarded Via; do
   [[ "$(jq -r --arg h "$header" '.[$h]' <<<"$seen")" == null ]]
 done
@@ -173,6 +192,16 @@ event=$(reload)
 before=$(posts)
 [[ "$(valid_post)" == 404 ]]
 [[ "$(posts)" == "$before" ]]
+
+# 5. Roll back: restore the previous validated policy. The event's digest
+# confirms that the original policy is live again, and the operation is back.
+cp "$original" "$FIREWIZZ_FILES/openapi.yaml.new"
+mv "$FIREWIZZ_FILES/openapi.yaml.new" "$FIREWIZZ_FILES/openapi.yaml"
+event=$(reload)
+[[ "$(field kind "$event")" == policy_reloaded ]]
+[[ "$(field previous_digest "$event")" == "$reduced" ]]
+[[ "$(field policy_digest "$event")" == "$initial" ]]
+[[ "$(valid_post)" == 200 ]]
 docker compose stop api
 [[ "$(code "$url/health")" == 502 ]]
 # A backend outage is not a Firewizz readiness failure.

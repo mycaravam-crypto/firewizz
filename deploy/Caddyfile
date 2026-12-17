@@ -1,3 +1,12 @@
-:8080 {
-    reverse_proxy firewizz:8080
+# Local TLS terminator for the smoke fixture. `tls internal` issues a
+# certificate for localhost from Caddy's own local CA; the smoke test trusts
+# exactly that CA. Production keeps its existing certificates.
+{
+	skip_install_trust
+	auto_https disable_redirects
+}
+
+https://localhost:8443 {
+	tls internal
+	reverse_proxy firewizz:8080
 }
