@@ -172,6 +172,23 @@ fn check_warns_about_int32_only_bounds_within_a_bound() {
 }
 
 #[test]
+fn check_reports_operations_on_the_fixed_body_limit() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("openapi.yaml"),
+        "openapi: 3.0.3\ninfo:\n  title: t\n  version: '1'\npaths:\n  /bulk:\n    put:\n      requestBody:\n        content:\n          application/json:\n            schema:\n              type: array\n              maxItems: 1024\n              items:\n                type: string\n                maxLength: 4096\n      responses:\n        '200':\n          description: ok\n",
+    )
+    .unwrap();
+    let output = fixture.check();
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        stderr,
+        "warning: PUT /bulk: the request body schema admits 1 MiB or more; the body limit falls back to the fixed 1 MiB\n"
+    );
+}
+
+#[test]
 fn check_lists_every_policy_error_with_its_pointer() {
     let fixture = Fixture::new();
     let mut paths = String::new();

@@ -306,6 +306,45 @@ fn body_strings_and_keys_follow_the_safe_string_default() {
 }
 
 #[test]
+fn body_limits_follow_the_schema_and_fall_back_to_the_fixed_maximum() {
+    let policy = Policy::compile(SPEC).unwrap();
+    let post = policy.body_limit(&Method::POST, "/api/items").unwrap();
+    assert!(post.body_limit() < 4096, "{}", post.body_limit());
+    assert!(!post.body_limit_is_fixed());
+    // No body declared: the fixed limit, so a stray body stays unexpected_body.
+    let get = policy.body_limit(&Method::GET, "/api/items/7").unwrap();
+    assert_eq!(get.body_limit(), 1024 * 1024);
+    assert!(policy.body_limit(&Method::DELETE, "/api/items").is_none());
+    assert!(policy.body_limit(&Method::GET, "/unknown").is_none());
+
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", HeaderValue::from_static("application/json"));
+    let padded = format!(
+        r#"{{"name":"a","quantity":1}}{}"#,
+        " ".repeat(post.body_limit())
+    );
+    expect_denied(
+        policy.validate(
+            &Method::POST,
+            "/api/items",
+            None,
+            &headers,
+            padded.as_bytes(),
+        ),
+        Reason::BodyLimit,
+    );
+
+    let wide = json_policy(json!({
+        "type":"array","maxItems":1024,
+        "items":{"type":"string","maxLength":65536}
+    }));
+    let policy = Policy::compile(&serde_json::to_vec(&wide).unwrap()).unwrap();
+    let post = policy.body_limit(&Method::POST, "/items").unwrap();
+    assert_eq!(post.body_limit(), 1024 * 1024);
+    assert!(post.body_limit_is_fixed());
+}
+
+#[test]
 fn security_declarations_require_credentials_but_not_their_validity() {
     let mut spec = json_policy(json!({"type":"string","maxLength":5}));
     spec["components"] = json!({"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}}});

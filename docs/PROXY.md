@@ -77,7 +77,7 @@ Firewizz does not check where a connection comes from: the setting trusts every 
 | invalid_request, invalid_framing, invalid_host, invalid_forwarding, unsupported_method, invalid_parameter, invalid_header, invalid_json, unsafe_string, body_schema_violation, validation_limit | 400 |
 | missing_credentials | 401 (what the backend would answer, so client login and refresh flows keep working) |
 | request_timeout | 408 |
-| request_too_large | 413 |
+| request_too_large | 413 (the fixed limit, or an operation's schema-derived limit, see [POLICY.md](POLICY.md#per-operation-limits)) |
 | uri_too_long | 414 |
 | invalid_media_type, unsupported_encoding | 415 |
 | unsupported_expectation | 417 |

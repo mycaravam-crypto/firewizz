@@ -29,6 +29,16 @@ impl RequestPolicy for CompiledPolicy {
         self.digest
     }
 
+    fn body_limit(
+        &self,
+        method: &http::Method,
+        path: &str,
+    ) -> Option<(&crate::gate::Operation, usize)> {
+        self.policy
+            .body_limit(method, path)
+            .map(|operation| (operation.gate(), operation.body_limit()))
+    }
+
     fn validate(&self, request: &Request<Bytes>) -> Verdict<'_> {
         let uri = request.uri();
         verdict(self.policy.validate(
@@ -63,6 +73,7 @@ fn verdict(decision: Decision<'_>) -> Verdict<'_> {
             PolicyRejection::InvalidRequest
         }
         Reason::RequestTooLarge => PolicyRejection::ValidationLimit,
+        Reason::BodyLimit => PolicyRejection::RequestTooLarge,
         // A schema violation without its operation is an inconsistent result.
         Reason::BodySchemaViolation => PolicyRejection::Internal,
     };

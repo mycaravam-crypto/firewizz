@@ -271,12 +271,25 @@ impl Proxy {
         };
         let deadline = started + self.limits.request_timeout;
         let body_deadline = deadline.min(started + self.limits.body_timeout);
+        // Enforce mode refuses a body larger than the operation's schema can
+        // produce before reading it (#33). Observe mode reads up to the fixed
+        // limit, so the policy can report the same reason as would_block.
+        let mut limits = self.limits;
+        let limited = match self.mode {
+            Mode::Enforce => policy
+                .body_limit(request.method(), request.uri().path())
+                .filter(|(_, limit)| *limit < limits.body_bytes),
+            Mode::Observe => None,
+        };
+        if let Some((_, limit)) = limited {
+            limits.body_bytes = limit;
+        }
         let prepared = timeout_at(
             body_deadline,
             prepare(
                 request,
                 &self.upstream,
-                self.limits,
+                limits,
                 self.trusted_proxy.is_some(),
             ),
         )
@@ -286,12 +299,15 @@ impl Proxy {
             Ok(request) => request,
             Err(reason) => {
                 let response = rejection(reason);
+                let operation = limited
+                    .filter(|_| reason == Reason::RequestTooLarge)
+                    .map(|(operation, _)| operation);
                 self.record(
                     context,
                     Assessment {
                         action: Action::Block,
                         reason,
-                        operation: None,
+                        operation,
                     },
                     response.status(),
                     None,
