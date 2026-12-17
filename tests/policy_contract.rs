@@ -1,5 +1,7 @@
 //! Independent contract expectations for the supported OpenAPI profile.
-use firewizz::policy::{Decision, MAX_REPORTED_ERRORS, Policy, PolicyError, Reason};
+use firewizz::policy::{
+    Decision, MAX_REPORTED_ERRORS, Policy, PolicyError, Reason, StrippedCookie,
+};
 use http::{HeaderMap, HeaderValue, Method};
 use serde_json::json;
 
@@ -269,6 +271,45 @@ fn security_declarations_are_explicitly_backend_owned() {
         "/items",
         Method::POST,
     );
+}
+
+#[test]
+fn undeclared_credential_cookies_are_reported_per_scheme() {
+    let get = |extra: serde_json::Value| {
+        let mut operation = json!({"responses":{"200":{"description":"ok"}}});
+        operation
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        operation
+    };
+    let declared = json!({"parameters":[{"name":"sid","in":"cookie","schema":{"type":"string","maxLength":64}}]});
+    let spec = json!({
+        "openapi":"3.0.3",
+        "info":{"title":"test","version":"1"},
+        "components":{"securitySchemes":{
+            "session":{"type":"apiKey","in":"cookie","name":"sid"},
+            "key":{"type":"apiKey","in":"header","name":"X-Key"},
+            "bearer":{"type":"http","scheme":"bearer"}
+        }},
+        "security":[{"session":[]},{"bearer":[]}],
+        "paths":{
+            "/a":{"get":get(json!({}))},
+            "/b":{"get":get(declared)},
+            "/c":{"get":get(json!({"security":[]}))},
+            "/d":{"get":get(json!({"security":[{"key":[], "session":[]}]}))}
+        }
+    });
+    let policy = Policy::compile(&serde_json::to_vec(&spec).unwrap()).unwrap();
+    assert_eq!(
+        policy.stripped_credential_cookies(),
+        [StrippedCookie {
+            scheme: "session".to_owned(),
+            cookie: "sid".to_owned(),
+            operations: 2,
+        }]
+    );
+    assert_eq!(policy.declared_cookie_names(), ["sid"]);
 }
 
 const SWASHBUCKLE: &[u8] = include_bytes!("fixtures/swashbuckle-openapi.json");

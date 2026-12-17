@@ -108,6 +108,27 @@ fn generated_json_policy_warns_about_narrowed_media_types() {
 }
 
 #[test]
+fn check_warns_about_credential_cookies_enforce_mode_strips() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("openapi.yaml"),
+        "openapi: 3.0.3\ninfo:\n  title: t\n  version: '1'\ncomponents:\n  securitySchemes:\n    session:\n      type: apiKey\n      in: cookie\n      name: refreshToken\nsecurity:\n  - session: []\npaths:\n  /a:\n    get:\n      responses:\n        '200':\n          description: ok\n",
+    )
+    .unwrap();
+    let output = fixture.check();
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("warning: cookie \"refreshToken\" of security scheme \"session\" is not declared as a cookie parameter on 1 operation(s)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("enforce mode strips every cookie"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn check_lists_every_policy_error_with_its_pointer() {
     let fixture = Fixture::new();
     let mut paths = String::new();

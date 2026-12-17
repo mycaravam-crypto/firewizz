@@ -52,20 +52,23 @@ fn load(path: &Path) -> Result<CheckedPolicy, ExitCode> {
         report(&error);
         ExitCode::from(INVALID_POLICY)
     })?;
-    let cookies = checked.policy().declared_cookie_names();
-    if cookies.is_empty() {
+    for stripped in checked.policy().stripped_credential_cookies() {
         eprintln!(
-            "warning: no OpenAPI cookie parameters declared; all incoming cookies are stripped in enforce mode"
-        );
-    } else {
-        eprintln!(
-            "warning: only declared OpenAPI cookies are forwarded ({}); all other cookies are stripped in enforce mode",
-            cookies.join(", ")
+            "warning: cookie {:?} of security scheme {:?} is not declared as a cookie parameter on {} operation(s) that require it; enforce mode strips it there",
+            stripped.cookie, stripped.scheme, stripped.operations
         );
     }
-    eprintln!(
-        "warning: enforce mode strips undeclared browser metadata headers: user-agent, accept-language, referer, cache-control, pragma, priority, dnt, sec-gpc, sec-fetch-*, sec-ch-ua*"
-    );
+    let cookies = checked.policy().declared_cookie_names();
+    if !cookies.is_empty() {
+        eprintln!(
+            "warning: enforce mode forwards only cookies declared by the matched operation ({}); other cookies are stripped",
+            cookies.join(", ")
+        );
+    } else if checked.policy().declares_security() {
+        eprintln!(
+            "warning: no cookie parameters declared; enforce mode strips every cookie, so cookie-based sessions or refresh tokens must be declared with in: cookie"
+        );
+    }
     if checked.policy().declares_security() {
         eprintln!("warning: authentication and authorization remain the backend's responsibility");
     }
