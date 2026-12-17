@@ -69,6 +69,7 @@ What the first integration needed, all in the backend ([shifty#190](https://gith
   ```
 
   Don't add a global `AddSecurityRequirement`: it becomes the root default and applies to anonymous endpoints too. A refresh token in a cookie needs its own `apiKey` scheme with `In = ParameterLocation.Cookie` on the refresh endpoint, or an `in: cookie` parameter. Firewizz checks presence only; the backend still validates the token.
+- **Clients must send canonical values.** ASP.NET Core's binding accepts much that Firewizz rejects: `True`, `007`, case-variant query keys, numbers as strings, duplicate JSON keys ([differential test](decisions/m5-differential-aspnet.md)). Watch for .NET clients that build query strings with `bool.ToString()` (`True`) or `string.Format`; send lower-case `true`/`false`. Observe mode shows such requests as `would_block`.
 - **A drift test** that reads the document from `ISwaggerProvider` (no database needed), serializes it with `SerializeAsJson(OpenApiSpecVersion.OpenApi3_0)` and compares it to the committed policy.
 
 ## Browser clients
