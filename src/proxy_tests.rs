@@ -57,6 +57,21 @@ impl RequestPolicy for CookiePolicy {
     }
 }
 
+/// Panics while deciding `/panic`; otherwise the fixture policy (#3 panic
+/// strategy: a panic must stay inside its connection).
+struct PanickingPolicy(FixturePolicy);
+
+impl RequestPolicy for PanickingPolicy {
+    fn digest(&self) -> PolicyDigest {
+        self.0.digest()
+    }
+
+    fn validate(&self, request: &Request<Bytes>) -> Verdict<'_> {
+        assert!(request.uri().path() != "/panic", "policy bug");
+        self.0.validate(request)
+    }
+}
+
 struct FixturePolicy {
     get: Operation,
     post: Operation,
@@ -453,6 +468,91 @@ async fn malformed_framing_is_rejected_by_real_listener() {
     proxy.stop().await;
 }
 
+/// Request-smuggling vectors beyond the basic framing table (#3): each must be
+/// refused by the real listener in both modes before any upstream use.
+#[tokio::test]
+async fn smuggling_vectors_are_refused_in_both_modes() {
+    let cases: &[&[u8]] = &[
+        // Transfer-Encoding other than exactly one `chunked`
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n",
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: xchunked\r\n\r\n0\r\n\r\n",
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n\r\n0\r\n\r\n",
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: identity\r\n\r\n",
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding:\x0bchunked\r\n\r\n0\r\n\r\n",
+        // Transfer-Encoding with a Content-Length, in either order
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n0\r\n\r\n",
+        // Content-Length text that is not exactly digits
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nContent-Length: +2\r\n\r\n{}",
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nContent-Length: 2, 2\r\n\r\n{}",
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nContent-Length: 0x2\r\n\r\n{}",
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nContent-Length: -1\r\n\r\n{}",
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nContent-Length: 99999999999999999999999\r\n\r\n{}",
+        // Whitespace before the colon, bare CR, NUL and control bytes
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nContent-Length : 2\r\n\r\n{}",
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding : chunked\r\n\r\n0\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\rX-Smuggled: 1\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nX-Test: a\x00b\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nX Test: a\r\n\r\n",
+        // Malformed chunked bodies
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: chunked\r\n\r\nz\r\n{}\r\n0\r\n\r\n",
+        b"POST /items HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}0\r\n\r\n",
+        // Request targets other than origin-form, and other versions
+        b"GET http://upstream.test/items/a HTTP/1.1\r\nHost: public.test\r\n\r\n",
+        b"CONNECT upstream.test:80 HTTP/1.1\r\nHost: upstream.test:80\r\n\r\n",
+        b"OPTIONS * HTTP/1.1\r\nHost: public.test\r\n\r\n",
+        b"GET /items/a HTTP/1.0\r\n\r\n",
+        b"GET /items/a\r\n\r\n",
+        // Missing Host, upgrades
+        b"GET /items/a HTTP/1.1\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n",
+    ];
+    for mode in [Mode::Enforce, Mode::Observe] {
+        for request in cases {
+            let backend = Backend::start().await;
+            let proxy = Running::start(backend.address, mode, Limits::default()).await;
+            let response = exchange(proxy.address, request).await;
+            proxy.stop().await;
+            assert!(
+                // Hyper answers an HTTP/1.0 request with an HTTP/1.0 status line.
+                response.is_empty()
+                    || response.starts_with(b"HTTP/1.1 4")
+                    || response.starts_with(b"HTTP/1.0 4"),
+                "{mode:?} {}: {}",
+                String::from_utf8_lossy(request),
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                backend.accepted(),
+                0,
+                "{mode:?} {}",
+                String::from_utf8_lossy(request)
+            );
+        }
+    }
+}
+
+/// A second request pipelined behind a valid one is never forwarded: each
+/// connection carries one request and is closed after the response.
+#[tokio::test]
+async fn pipelined_requests_cannot_ride_behind_a_valid_one() {
+    let backend = Backend::start().await;
+    let proxy = Running::start(backend.address, Mode::Enforce, Limits::default()).await;
+    let request = b"GET /items/a HTTP/1.1\r\nHost: public.test\r\n\r\nGET /admin HTTP/1.1\r\nHost: public.test\r\n\r\n";
+    let response = exchange(proxy.address, request).await;
+    assert!(response.starts_with(b"HTTP/1.1 200"));
+    assert_eq!(
+        response.windows(8).filter(|w| *w == b"HTTP/1.1").count(),
+        1,
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    proxy.stop().await;
+    let recorded = backend.requests.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].target, "/items/a");
+}
+
 #[tokio::test]
 async fn observe_mode_forwards_every_policy_violation() {
     let backend = Backend::start().await;
@@ -623,6 +723,133 @@ async fn stalled_response_is_interrupted_and_logged() {
     let events = proxy.stop().await;
     assert!(events.iter().any(|e| e["reason"] == "response_interrupted"));
     stalled.abort();
+}
+
+/// Slowloris: a client that keeps sending header bytes never gets more than
+/// the header timeout for the whole head.
+#[tokio::test]
+async fn a_dripping_request_head_times_out_as_a_whole() {
+    let backend = Backend::start().await;
+    let limits = Limits {
+        header_timeout: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let proxy = Running::start(backend.address, Mode::Enforce, limits).await;
+    let mut socket = TcpStream::connect(proxy.address).await.unwrap();
+    socket
+        .write_all(b"GET /items/a HTTP/1.1\r\n")
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let mut response = Vec::new();
+    // One header byte every 50 ms keeps the socket busy but never ends the head.
+    for _ in 0..40 {
+        if socket.write_all(b"X").await.is_err() {
+            break;
+        }
+        let mut chunk = [0; 256];
+        if let Ok(Ok(count)) = timeout(Duration::from_millis(50), socket.read(&mut chunk)).await {
+            response.extend_from_slice(&chunk[..count]);
+            if count == 0 || response.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        response.starts_with(b"HTTP/1.1 408"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    assert_eq!(backend.accepted(), 0);
+    proxy.stop().await;
+}
+
+/// An upstream that accepts but never sends response headers is bounded by
+/// the request deadline and answered with a generic gateway timeout.
+#[tokio::test]
+async fn silent_upstream_is_bounded_by_the_request_deadline() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let silent = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 1024];
+        let _ = socket.read(&mut bytes).await;
+        std::future::pending::<()>().await;
+    });
+    let limits = Limits {
+        request_timeout: Duration::from_millis(400),
+        ..Limits::default()
+    };
+    let proxy = Running::start(address, Mode::Enforce, limits).await;
+    let started = Instant::now();
+    let response = exchange(
+        proxy.address,
+        b"GET /items/a HTTP/1.1\r\nHost: public.test\r\n\r\n",
+    )
+    .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_status(&response, 504);
+    let events = proxy.stop().await;
+    let event = events.iter().find(|e| e["kind"] == "request").unwrap();
+    assert_eq!(event["reason"], "allowed");
+    assert_eq!(event["upstream_failure"], "upstream_timeout");
+    silent.abort();
+}
+
+/// Panic strategy (#3): unwinding stays the release default, so a panic while
+/// handling one request ends only that connection. Nothing is forwarded for
+/// it, and the listener and other connections keep working.
+#[tokio::test]
+async fn a_policy_panic_ends_only_its_own_connection() {
+    let backend = Backend::start().await;
+    let proxy = Running::start_with(
+        Arc::new(PanickingPolicy(FixturePolicy::new())),
+        backend.address,
+        Mode::Enforce,
+        // Two permits: one held, one per panicking request. A permit leaked by
+        // a panic would leave none for the final request.
+        Limits {
+            connections: 2,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let valid = b"GET /items/a HTTP/1.1\r\nHost: public.test\r\n\r\n";
+    // Hold a connection open across the panic, then finish it.
+    let mut held = TcpStream::connect(proxy.address).await.unwrap();
+    held.write_all(b"GET /items/a HTTP/1.1\r\n").await.unwrap();
+    for _ in 0..3 {
+        let response = exchange(
+            proxy.address,
+            b"GET /panic HTTP/1.1\r\nHost: public.test\r\n\r\n",
+        )
+        .await;
+        assert!(
+            !response.starts_with(b"HTTP/1.1 2"),
+            "{}",
+            String::from_utf8_lossy(&response)
+        );
+    }
+    assert_eq!(backend.accepted(), 0);
+    held.write_all(b"Host: public.test\r\n\r\n").await.unwrap();
+    let mut response = Vec::new();
+    timeout(Duration::from_secs(5), held.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 200"));
+    assert_status(&exchange(proxy.address, valid).await, 200);
+    assert_eq!(backend.accepted(), 2);
+    proxy.stop().await;
 }
 
 #[tokio::test]
