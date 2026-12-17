@@ -468,6 +468,49 @@ async fn malformed_framing_is_rejected_by_real_listener() {
     proxy.stop().await;
 }
 
+/// The Host header (#3): exactly one valid authority without userinfo is
+/// required in both modes (a repeated Host is `invalid_framing`, covered by
+/// `malformed_framing_is_rejected_by_real_listener`). It is never forwarded; the upstream receives the
+/// configured authority (see the forwarding test above).
+#[tokio::test]
+async fn invalid_host_headers_are_denied_before_upstream_use() {
+    let cases: &[&[u8]] = &[
+        b"GET /items/a HTTP/1.1\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost:\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: user@public.test\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test, other.test\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public test\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test:port\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test/items\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: p\xc3\xbcblic.test\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test:\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test:65536\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: public.test:+80\r\n\r\n",
+        b"GET /items/a HTTP/1.1\r\nHost: [::1]x\r\n\r\n",
+    ];
+    for mode in [Mode::Enforce, Mode::Observe] {
+        for request in cases {
+            let backend = Backend::start().await;
+            let proxy = Running::start(backend.address, mode, Limits::default()).await;
+            let response = exchange(proxy.address, request).await;
+            let events = proxy.stop().await;
+            let shown = String::from_utf8_lossy(request);
+            assert!(
+                response.starts_with(b"HTTP/1.1 400"),
+                "{mode:?} {shown}: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(backend.accepted(), 0, "{mode:?} {shown}");
+            let reasons: Vec<_> = events
+                .iter()
+                .filter(|event| event["kind"] == "request")
+                .map(|event| event["reason"].clone())
+                .collect();
+            assert_eq!(reasons, ["invalid_host"], "{mode:?} {shown}");
+        }
+    }
+}
+
 /// Request-smuggling vectors beyond the basic framing table (#3): each must be
 /// refused by the real listener in both modes before any upstream use.
 #[tokio::test]

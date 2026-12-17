@@ -8,7 +8,6 @@
 //! without the setting, all of it is removed.
 
 use crate::gate::Reason;
-use http::uri::Authority;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -114,10 +113,8 @@ pub(crate) fn apply(headers: &mut HeaderMap, trusted: bool) -> Result<(), Reason
             kept.push(("x-forwarded-proto", HeaderValue::from_static(proto)));
         }
         if let Some(value) = single(headers, "x-forwarded-host")? {
-            let authority: Authority = value.parse().map_err(|_| Reason::InvalidForwarding)?;
-            if authority.host().is_empty() || value.contains('@') {
-                return Err(Reason::InvalidForwarding);
-            }
+            let authority =
+                crate::transport::host_authority(value).ok_or(Reason::InvalidForwarding)?;
             // Host names are case-insensitive; forward one spelling.
             kept.push((
                 "x-forwarded-host",
@@ -212,6 +209,9 @@ mod tests {
             &[("x-forwarded-host", "user@public.test")],
             &[("x-forwarded-host", "public.test/path")],
             &[("x-forwarded-host", "")],
+            &[("x-forwarded-host", "public.test:port")],
+            &[("x-forwarded-host", "public.test:65536")],
+            &[("x-forwarded-host", "public.test:")],
         ] {
             let mut map = headers(pairs);
             assert_eq!(

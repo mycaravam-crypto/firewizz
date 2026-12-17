@@ -125,10 +125,7 @@ fn check_headers(headers: &HeaderMap, limits: Limits) -> Result<Option<usize>, R
         .ok_or(Reason::InvalidHost)?
         .to_str()
         .map_err(|_| Reason::InvalidHost)?;
-    let authority: Authority = host.parse().map_err(|_| Reason::InvalidHost)?;
-    if authority.host().is_empty() || host.contains('@') {
-        return Err(Reason::InvalidHost);
-    }
+    host_authority(host).ok_or(Reason::InvalidHost)?;
 
     if headers.contains_key(EXPECT) {
         return Err(Reason::UnsupportedExpectation);
@@ -254,6 +251,26 @@ pub(crate) async fn prepare(
         HeaderValue::from_str(&body.len().to_string()).map_err(|_| Reason::PolicyFailure)?,
     );
     Ok(Request::from_parts(parts, body))
+}
+
+/// A Host-style authority: a non-empty host without userinfo and an optional
+/// port. `http::Authority` accepts any text after the last colon, so the port
+/// must also be checked: absent, or 1 to 5 digits within the u16 range
+/// (RFC 9110 section 7.2 with RFC 3986 section 3.2.3).
+pub(crate) fn host_authority(value: &str) -> Option<Authority> {
+    let authority: Authority = value.parse().ok()?;
+    if authority.host().is_empty() || value.contains('@') {
+        return None;
+    }
+    let port_ok = match value.strip_prefix(authority.host())? {
+        "" => true,
+        rest => rest.strip_prefix(':').is_some_and(|port| {
+            (1..=5).contains(&port.len())
+                && port.bytes().all(|byte| byte.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        }),
+    };
+    port_ok.then_some(authority)
 }
 
 #[cfg(test)]
