@@ -488,6 +488,50 @@ mod tests {
     }
 
     #[test]
+    fn unsafe_text_classes_cannot_appear_in_parameter_values() {
+        // #37: the ASCII parameter profile already excludes every class the
+        // body safe-string default rejects, tab and newline included.
+        let doc = json!({});
+        let value = json!([
+            {"name":"q","in":"query","schema":{"type":"string","maxLength":32}},
+            {"name":"X-Note","in":"header","schema":{"type":"string","maxLength":32}},
+            {"name":"c","in":"cookie","schema":{"type":"string","maxLength":32}}
+        ]);
+        let params = Parameters::compile(
+            &mut Compiler::new(&doc),
+            "/items",
+            [("/path", None), ("/op", Some(&value))],
+        )
+        .unwrap();
+        let unsafe_text = [
+            "a\tb",
+            "a\nb",
+            "a\u{0}b",
+            "a\u{85}b",
+            "a\u{202E}b",
+            "a\u{2066}b",
+            "a\u{FFFF}b",
+            "e\u{0301}",
+        ];
+        let empty = HeaderMap::new();
+        assert!(params.valid("/items", Some("q=ok"), &empty));
+        for text in unsafe_text {
+            assert!(
+                !params.valid("/items", Some(&format!("q={text}")), &empty),
+                "{text:?}"
+            );
+            for (name, value) in [("x-note", text.to_owned()), ("cookie", format!("c={text}"))] {
+                let Ok(value) = HeaderValue::from_bytes(value.as_bytes()) else {
+                    continue; // the http crate refuses it before Firewizz sees it
+                };
+                let mut headers = HeaderMap::new();
+                headers.insert(name, value);
+                assert!(!params.valid("/items", None, &headers), "{name}: {text:?}");
+            }
+        }
+    }
+
+    #[test]
     fn unsupported_declarations_fail_at_compile_time() {
         let doc = json!({});
         for value in [

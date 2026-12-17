@@ -34,7 +34,7 @@ One request per client connection and one upstream connection per forwarded requ
 
 ## Enforcement and observe mode
 
-Enforce is the default mode and forwards a request only after an explicit allow from the policy. Observe mode is a deliberate non-enforcing choice for a first deployment ([#28](https://github.com/mycaravam-crypto/firewizz/issues/28)): every policy violation is forwarded unchanged and logged as `would_block` with the reason enforce would have given. That covers unknown routes, undeclared methods, invalid parameters and media types, malformed or duplicate-key JSON, missing or unexpected bodies, body schema violations, policy-side size limits and inconsistent policy results (`policy_failure`). The event's status is the upstream's.
+Enforce is the default mode and forwards a request only after an explicit allow from the policy. Observe mode is a deliberate non-enforcing choice for a first deployment ([#28](https://github.com/mycaravam-crypto/firewizz/issues/28)): every policy violation is forwarded unchanged and logged as `would_block` with the reason enforce would have given. That covers unknown routes, undeclared methods, invalid parameters and media types, malformed or duplicate-key JSON, unsafe body strings, missing or unexpected bodies, body schema violations, policy-side size limits and inconsistent policy results (`policy_failure`). The event's status is the upstream's.
 
 The transport checks run before the policy and block in both modes: invalid framing (duplicate or conflicting `Content-Length`/`Transfer-Encoding`, bare LF), a missing or invalid Host, absolute-form or non-canonical targets, unsupported methods (`CONNECT`, `TRACE`), `Content-Encoding` other than identity, `Expect`, the size and time limits below, and the connection limit. Observe mode therefore forwards only well-framed HTTP within the limits, so it protects the backend at least as well as no Firewizz. An invalid policy still prevents startup.
 
@@ -74,7 +74,7 @@ Firewizz does not check where a connection comes from: the setting trusts every 
 | Reason codes | HTTP behavior |
 |---|---|
 | unknown_route, method_not_allowed | 404 (uniform to avoid route enumeration) |
-| invalid_request, invalid_framing, invalid_host, invalid_forwarding, unsupported_method, invalid_parameter, invalid_header, invalid_json, body_schema_violation, validation_limit | 400 |
+| invalid_request, invalid_framing, invalid_host, invalid_forwarding, unsupported_method, invalid_parameter, invalid_header, invalid_json, unsafe_string, body_schema_violation, validation_limit | 400 |
 | request_timeout | 408 |
 | request_too_large | 413 |
 | uri_too_long | 414 |
