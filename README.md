@@ -2,7 +2,7 @@
 
 A small, self-hosted API firewall written in Rust. Firewizz is designed to enforce an explicit OpenAPI request allowlist in front of a REST API. Requests that do not conform to the active policy are rejected before reaching the backend.
 
-**Status:** development. `firewizz serve` enforces the compiled OpenAPI policy in a fixed-upstream HTTP/1.1 proxy and logs JSONL events. Not production ready until M5 security and M6 deployment gates pass. This is a request-allowlist reverse proxy, not a general-purpose WAF.
+**Status:** development, pre-1.0. `firewizz serve` enforces the compiled OpenAPI policy in a fixed-upstream HTTP/1.1 proxy and logs JSONL events. The M5 security and M6 deployment gates have recorded evidence ([#5](https://github.com/mycaravam-crypto/firewizz/issues/5), [#6](https://github.com/mycaravam-crypto/firewizz/issues/6)); no release has been published yet ([#29](https://github.com/mycaravam-crypto/firewizz/issues/29)), and 0.x releases are pre-releases. Read the [limitations](#limitations) and [residual risks](docs/SECURITY.md#residual-risks) before relying on it. This is a request-allowlist reverse proxy, not a general-purpose WAF.
 
 ## Goals
 
@@ -66,6 +66,16 @@ Install cargo-deny separately for the dependency check. CI records the stripped 
 | 3 | Invalid or unreadable configuration or policy |
 
 Help, version, check success and serve events go to stdout; errors and configuration warnings go to stderr.
+
+## Limitations
+
+- **Not supported** (requests or policies using them are rejected, not passed through): OpenAPI 3.1, multipart and streaming request bodies, compressed request bodies, protocol upgrades and CONNECT, HTTP/2, more than one upstream.
+- **Not provided:** native TLS (use a TLS terminator), response validation, authentication beyond credential presence, rate limiting and per-client connection limits, attack signatures, a management API or UI.
+- **Single instance:** policy changes reload without dropping connections (SIGHUP), but listener, upstream, mode and trusted-proxy changes need a restart. Firewizz fails closed; never route around it.
+- **Fixed limits:** 32 concurrent connections, 1 MiB bodies, fixed timeouts ([PROXY.md](docs/PROXY.md#initial-fixed-limits)). Slow clients can occupy all 32 connections; limit connections per client at the TLS terminator.
+- **Strict input:** clients must send canonical values (for example `true`, not `True`). Run observe mode first.
+
+Deferred features and the reasons are in [PLAN.md](PLAN.md#deferred-until-justified); accepted risks are in [SECURITY.md](docs/SECURITY.md#residual-risks).
 
 ## Documentation
 

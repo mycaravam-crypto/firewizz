@@ -108,6 +108,12 @@ done
 id=$(docker compose ps -q firewizz)
 [[ "$(docker inspect --format '{{.Config.User}}' "$id")" == "65532:65532" ]]
 [[ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$id")" == true ]]
+# Distroless image (#6): no shell to run in it.
+image=$(docker inspect --format '{{.Config.Image}}' "$id")
+if docker run --rm --entrypoint /bin/sh "$image" -c true >/dev/null 2>&1; then
+  echo "the firewizz image contains a shell" >&2
+  exit 1
+fi
 
 # SIGHUP policy reload through the documented bind mounts (docs/DOCKER-COMPOSE.md).
 reloads() {
