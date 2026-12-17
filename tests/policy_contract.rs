@@ -1,7 +1,5 @@
 //! Independent contract expectations for the supported OpenAPI profile.
-use firewizz::policy::{
-    Decision, MAX_REPORTED_ERRORS, Policy, PolicyError, Reason, StrippedCookie,
-};
+use firewizz::policy::{Decision, MAX_REPORTED_ERRORS, Policy, PolicyError, Reason};
 use http::{HeaderMap, HeaderValue, Method};
 use serde_json::json;
 
@@ -308,7 +306,7 @@ fn body_strings_and_keys_follow_the_safe_string_default() {
 }
 
 #[test]
-fn security_declarations_are_explicitly_backend_owned() {
+fn security_declarations_require_credentials_but_not_their_validity() {
     let mut spec = json_policy(json!({"type":"string","maxLength":5}));
     spec["components"] = json!({"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}}});
     spec["security"] = json!([{"bearer":[]}]);
@@ -316,6 +314,15 @@ fn security_declarations_are_explicitly_backend_owned() {
     assert!(policy.declares_security());
     let mut headers = HeaderMap::new();
     headers.insert("content-type", HeaderValue::from_static("application/json"));
+    expect_denied(
+        policy.validate(&Method::POST, "/items", None, &headers, br#""abc""#),
+        Reason::MissingCredentials,
+    );
+    // Any well-formed bearer token passes: validity is the backend's call.
+    headers.insert(
+        "authorization",
+        HeaderValue::from_static("Bearer not-checked"),
+    );
     expect_allowed(
         policy.validate(&Method::POST, "/items", None, &headers, br#""abc""#),
         "/items",
@@ -324,7 +331,7 @@ fn security_declarations_are_explicitly_backend_owned() {
 }
 
 #[test]
-fn undeclared_credential_cookies_are_reported_per_scheme() {
+fn security_requirements_enforce_credential_presence() {
     let get = |extra: serde_json::Value| {
         let mut operation = json!({"responses":{"200":{"description":"ok"}}});
         operation
@@ -333,7 +340,6 @@ fn undeclared_credential_cookies_are_reported_per_scheme() {
             .extend(extra.as_object().unwrap().clone());
         operation
     };
-    let declared = json!({"parameters":[{"name":"sid","in":"cookie","schema":{"type":"string","maxLength":64}}]});
     let spec = json!({
         "openapi":"3.0.3",
         "info":{"title":"test","version":"1"},
@@ -345,21 +351,61 @@ fn undeclared_credential_cookies_are_reported_per_scheme() {
         "security":[{"session":[]},{"bearer":[]}],
         "paths":{
             "/a":{"get":get(json!({}))},
-            "/b":{"get":get(declared)},
             "/c":{"get":get(json!({"security":[]}))},
             "/d":{"get":get(json!({"security":[{"key":[], "session":[]}]}))}
         }
     });
     let policy = Policy::compile(&serde_json::to_vec(&spec).unwrap()).unwrap();
-    assert_eq!(
-        policy.stripped_credential_cookies(),
-        [StrippedCookie {
-            scheme: "session".to_owned(),
-            cookie: "sid".to_owned(),
-            operations: 2,
-        }]
-    );
     assert_eq!(policy.declared_cookie_names(), ["sid"]);
+    let request = |path: &str, pairs: &[(&'static str, &'static str)]| {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(*name, HeaderValue::from_static(value));
+        }
+        policy.validate(&Method::GET, path, None, &headers, b"")
+    };
+    // Root default: session cookie OR bearer token.
+    expect_denied(request("/a", &[]), Reason::MissingCredentials);
+    expect_denied(
+        request("/a", &[("cookie", "other=1")]),
+        Reason::MissingCredentials,
+    );
+    expect_allowed(request("/a", &[("cookie", "sid=abc")]), "/a", Method::GET);
+    expect_allowed(
+        request("/a", &[("authorization", "Bearer t0k")]),
+        "/a",
+        Method::GET,
+    );
+    // An apiKey header outside its operation's schemes is still undeclared.
+    expect_denied(
+        request("/a", &[("cookie", "sid=abc"), ("x-key", "k")]),
+        Reason::InvalidParameter,
+    );
+    // `security: []` overrides the default.
+    expect_allowed(request("/c", &[]), "/c", Method::GET);
+    // AND: both the apiKey header and the cookie; the header is admitted.
+    expect_denied(request("/d", &[("x-key", "k")]), Reason::MissingCredentials);
+    expect_denied(
+        request("/d", &[("cookie", "sid=abc")]),
+        Reason::MissingCredentials,
+    );
+    expect_allowed(
+        request("/d", &[("x-key", "k"), ("cookie", "sid=abc")]),
+        "/d",
+        Method::GET,
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert("x-key", HeaderValue::from_bytes(b"k\xe9").unwrap());
+    headers.insert("cookie", HeaderValue::from_static("sid=abc"));
+    expect_denied(
+        policy.validate(&Method::GET, "/d", None, &headers, b""),
+        Reason::InvalidParameter,
+    );
+    let long: &'static str = Box::leak("k".repeat(4097).into_boxed_str());
+    expect_denied(
+        request("/d", &[("x-key", long), ("cookie", "sid=abc")]),
+        Reason::InvalidParameter,
+    );
 }
 
 const SWASHBUCKLE: &[u8] = include_bytes!("fixtures/swashbuckle-openapi.json");

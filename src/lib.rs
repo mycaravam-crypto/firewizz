@@ -15,5 +15,6 @@ pub mod reload;
 mod response;
 pub mod route;
 mod schema;
+mod security;
 mod text;
 mod transport;

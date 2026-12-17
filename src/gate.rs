@@ -107,6 +107,7 @@ pub enum PolicyRejection {
     InvalidMediaType,
     InvalidJson,
     UnsafeString,
+    MissingCredentials,
     /// Missing or unexpected body for the matched operation.
     InvalidRequest,
     ValidationLimit,
@@ -153,6 +154,8 @@ pub enum Reason {
     InvalidJson,
     /// A body string or key breaks the safe-string default.
     UnsafeString,
+    /// None of the credentials the operation's `security` requires.
+    MissingCredentials,
     BodySchemaViolation,
     ValidationLimit,
     PolicyFailure,
@@ -185,6 +188,7 @@ impl From<PolicyRejection> for Reason {
             PolicyRejection::InvalidMediaType => Self::InvalidMediaType,
             PolicyRejection::InvalidJson => Self::InvalidJson,
             PolicyRejection::UnsafeString => Self::UnsafeString,
+            PolicyRejection::MissingCredentials => Self::MissingCredentials,
             PolicyRejection::InvalidRequest => Self::InvalidRequest,
             PolicyRejection::ValidationLimit => Self::ValidationLimit,
             PolicyRejection::Internal => Self::PolicyFailure,
@@ -272,6 +276,7 @@ mod tests {
                 PolicyRejection::InvalidMediaType,
                 PolicyRejection::InvalidJson,
                 PolicyRejection::UnsafeString,
+                PolicyRejection::MissingCredentials,
                 PolicyRejection::InvalidRequest,
                 PolicyRejection::ValidationLimit,
                 PolicyRejection::Internal,

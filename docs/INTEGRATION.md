@@ -7,7 +7,7 @@ How to put Firewizz in front of an API that already exists. The steps and pitfal
 1. **Export the spec from a fresh build of the application**, not from a hand-written copy. Generated specs follow the code; hand-written ones drift. Confirm the binary you run was built from the current source: in the first integration a silently failed build left an old binary in place, and several rounds of findings came from a spec that was missing endpoints. For Swashbuckle, start the API in `Development` (it needs no database to serve the spec) and fetch `/swagger/v1/swagger.json`, or read it from `ISwaggerProvider` in a test (below). Firewizz reads JSON policies directly.
 2. **Run `firewizz check`.** It prints one line per error, each with a JSON pointer, so the first run over a large generated spec lists the work before you change any code. Each operation compiles on its own, so an error in one does not hide errors in others. Document-wide errors (OpenAPI version, `info`, `servers`, `components`, top-level `security`, references, route syntax, the operation and schema limits) still stop the check where they occur; fix those and run it again. At most 100 errors are listed, followed by a count of the rest.
 3. **Fix the cause in the backend, not in the exported file.** The policy is regenerated with every release, so hand edits to it get lost. Before adding a bound, check whether the code already declares it and the generator drops it (see [ASP.NET Core and Swashbuckle](#aspnet-core-and-swashbuckle)); then export again.
-4. **Check every client call against the spec, then replay the risky ones.** List the routes, query parameters and bodies your frontend sends and match them against the policy. Then send the unusual shapes (no body, an empty `{}` body, large numbers, optional filters) through `firewizz serve` on loopback, headers included. Observe mode forwards whatever the policy would block and logs it, so a mistake found here only saves a round trip, not an outage. Cookies need a separate look: enforce mode forwards only the cookies an operation declares with `in: cookie`, and observe mode forwards the original Cookie header without a `would_block`, so a session or refresh-token cookie the spec omits (the first integration's `refreshToken`) only breaks after the switch to enforce. Declare each cookie the backend reads; `firewizz check` warns about cookie credentials named by `apiKey` security schemes that an operation does not declare.
+4. **Check every client call against the spec, then replay the risky ones.** List the routes, query parameters and bodies your frontend sends and match them against the policy. Then send the unusual shapes (no body, an empty `{}` body, large numbers, optional filters) through `firewizz serve` on loopback, headers included. Observe mode forwards whatever the policy would block and logs it, so a mistake found here only saves a round trip, not an outage. Cookies need a separate look: enforce mode forwards only the cookies an operation declares with `in: cookie`, and observe mode forwards the original Cookie header without a `would_block`, so a session or refresh-token cookie the spec omits (the first integration's `refreshToken`) only breaks after the switch to enforce. Declare each cookie the backend reads, as an `in: cookie` parameter or an `apiKey` cookie security scheme; `firewizz check` lists the cookies enforce mode forwards.
 5. **Keep the policy current automatically.** Commit the generated spec as the policy, add a test that regenerates it and fails when the committed copy is stale, and add a CI step that runs `firewizz check` on it. Firewizz refuses to start on a policy it can't compile, which takes every API route down.
 6. **Deploy in observe mode** as described in [Docker Compose integration](DOCKER-COMPOSE.md), watch for `would_block` events, fix each one in the client or the spec, and switch to enforce once none remain ([PROXY.md](PROXY.md#enforcement-and-observe-mode) has the query). Use the release image by digest from the release notes: `image: ghcr.io/mycaravam-crypto/firewizz@sha256:…`. For unreleased changes, Compose can still build from a pinned commit (`build: context: https://github.com/mycaravam-crypto/firewizz.git#<sha>`), at the cost of a Rust compile on the server.
 
@@ -37,6 +37,38 @@ What the first integration needed, all in the backend ([shifty#190](https://gith
 - **Record parameters lose their attributes.** Swashbuckle reads validation attributes from properties only. On a positional record (`record CreateX([MaxLength(200)] string Name)`) the attribute sits on the constructor parameter, which MVC validates but Swashbuckle ignores, so the spec has no limits at all. A small `ISchemaFilter` that copies `[MaxLength]`, `[MinLength]`, `[StringLength]`, `[Range]` and `[Required]` from the constructor parameters fixes it. Don't use Swashbuckle's `ApplyValidationAttributes` for this: it also turns `[EmailAddress]` into `format: email` and `[RegularExpression]` into `pattern`, which Firewizz rejects.
 - **`options.SupportNonNullableReferenceTypes()`**, otherwise every `string` is published as nullable.
 - **`options.MapType<uint>(...)`** with `format: int64` and the 0–4294967295 range. Swashbuckle labels `uint` as int32; a `uint` row version (Postgres `xmin`) would be blocked past 2³¹.
+- **Security schemes.** Firewizz requires the credentials an operation's `security` declares ([#39](https://github.com/mycaravam-crypto/firewizz/issues/39)), so publish them instead of declaring `X-Api-Key` as a header parameter on every operation. Define each scheme once and attach requirements only where the endpoint authorizes, so `[AllowAnonymous]` endpoints stay open:
+
+  ```csharp
+  options.AddSecurityDefinition("bearer", new OpenApiSecurityScheme
+  {
+      Type = SecuritySchemeType.Http, Scheme = "bearer", BearerFormat = "JWT",
+  });
+  options.AddSecurityDefinition("apiKey", new OpenApiSecurityScheme
+  {
+      Type = SecuritySchemeType.ApiKey, In = ParameterLocation.Header, Name = "X-Api-Key",
+  });
+  options.OperationFilter<SecurityRequirementsFilter>();
+
+  sealed class SecurityRequirementsFilter : IOperationFilter
+  {
+      public void Apply(OpenApiOperation operation, OperationFilterContext context)
+      {
+          var metadata = context.ApiDescription.ActionDescriptor.EndpointMetadata;
+          if (!metadata.OfType<IAuthorizeData>().Any() || metadata.OfType<IAllowAnonymous>().Any())
+              return;
+          var scheme = (string id) => new OpenApiSecurityScheme
+          {
+              Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = id },
+          };
+          // Two requirements are alternatives: a bearer token OR an API key.
+          operation.Security.Add(new OpenApiSecurityRequirement { [scheme("bearer")] = [] });
+          operation.Security.Add(new OpenApiSecurityRequirement { [scheme("apiKey")] = [] });
+      }
+  }
+  ```
+
+  Don't add a global `AddSecurityRequirement`: it becomes the root default and applies to anonymous endpoints too. A refresh token in a cookie needs its own `apiKey` scheme with `In = ParameterLocation.Cookie` on the refresh endpoint, or an `in: cookie` parameter. Firewizz checks presence only; the backend still validates the token.
 - **A drift test** that reads the document from `ISwaggerProvider` (no database needed), serializes it with `SerializeAsJson(OpenApiSpecVersion.OpenApi3_0)` and compares it to the committed policy.
 
 ## Browser clients
