@@ -133,6 +133,7 @@ pub struct Policy {
     declares_security: bool,
     narrows_media_types: bool,
     stripped_credential_cookies: Vec<StrippedCookie>,
+    implied_bounds: Vec<String>,
 }
 
 /// A cookie that an `apiKey` security scheme places in a cookie, required by
@@ -311,6 +312,7 @@ impl Policy {
             operations,
             declares_security,
             narrows_media_types,
+            implied_bounds: compiler.into_implied_bounds(),
             stripped_credential_cookies: stripped
                 .into_iter()
                 .map(|((scheme, cookie), operations)| StrippedCookie {
@@ -332,6 +334,13 @@ impl Policy {
             .flat_map(|operation| operation.parameters.cookie_names())
             .collect();
         names.into_iter().collect()
+    }
+
+    /// JSON pointers of integer schemas bounded only by the range their
+    /// `format: int32` implies (#32). Enforcement is unchanged; `check` warns,
+    /// because a generator that mislabels a wider type blocks valid values.
+    pub fn implied_bounds(&self) -> &[String] {
+        &self.implied_bounds
     }
 
     pub fn stripped_credential_cookies(&self) -> &[StrippedCookie] {

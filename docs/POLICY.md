@@ -66,7 +66,7 @@ The compiler admits only the following keywords with their type-specific constra
 | Type | Supported constraints |
 |---|---|
 | string | Required maxLength <= 65,536, optional minLength, scalar enum. With `format` `uuid`, `date` or `time` the length bounds are optional, because the format bounds the value |
-| integer | Minimum and maximum required unless bounded otherwise: a scalar enum is its own bound and `format: int32` implies the signed 32-bit range. Optional boolean exclusiveMinimum/exclusiveMaximum, positive integer multipleOf, optional int32/int64 format |
+| integer | Minimum and maximum required unless bounded otherwise: a scalar enum is its own bound and `format: int32` implies the signed 32-bit range. `check` warns, by JSON pointer, about every schema whose only bound is that implied range (at most 20 lines, then a count), since a generator that labels a wider type int32 blocks valid values ([#32](https://github.com/mycaravam-crypto/firewizz/issues/32)); declaring `minimum`/`maximum` silences it. Optional boolean exclusiveMinimum/exclusiveMaximum, positive integer multipleOf, optional int32/int64 format |
 | number | Required finite minimum and maximum, optional boolean exclusiveMinimum/exclusiveMaximum, optional `format: double`; no multipleOf or enum. Request bodies only, not parameters |
 | boolean | Scalar enum |
 | array | Required maxItems <= 1,024 and a single items schema, optional minItems |

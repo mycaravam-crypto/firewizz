@@ -1,5 +1,6 @@
 //! Compile an explicit OpenAPI 3.0 subset to a reference-free Draft 4 schema.
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 use std::fmt;
 
 const MAX_SCHEMAS: usize = 4096;
@@ -122,11 +123,23 @@ impl Schema {
 pub(crate) struct Compiler<'a> {
     document: &'a Value,
     count: usize,
+    /// Schemas bounded only by the range `format: int32` implies (#32).
+    implied: BTreeSet<String>,
 }
 
 impl<'a> Compiler<'a> {
     pub(crate) fn new(document: &'a Value) -> Self {
-        Self { document, count: 0 }
+        Self {
+            document,
+            count: 0,
+            implied: BTreeSet::new(),
+        }
+    }
+
+    /// Pointers of integer schemas whose only bound is the int32 range,
+    /// sorted. Each schema is listed once, however often it is referenced.
+    pub(crate) fn into_implied_bounds(self) -> Vec<String> {
+        self.implied.into_iter().collect()
     }
 
     /// True once the document-wide schema budget is spent.
@@ -270,7 +283,11 @@ impl<'a> Compiler<'a> {
         }
         match kind {
             Kind::String => string_constraints(source, &mut output, pointer)?,
-            Kind::Integer => integer_bounds(source, &mut output, pointer)?,
+            Kind::Integer => {
+                if integer_bounds(source, &mut output, pointer)? {
+                    self.implied.insert(pointer.to_owned());
+                }
+            }
             Kind::Number => number_bounds(source, &mut output, pointer)?,
             Kind::Boolean => {}
             Kind::Array => {
@@ -391,11 +408,12 @@ fn string_constraints(
     Ok(())
 }
 
+/// True when the int32 format range is the schema's only bound.
 fn integer_bounds(
     source: &Map<String, Value>,
     output: &mut Map<String, Value>,
     pointer: &str,
-) -> Result<(), CompileError> {
+) -> Result<bool, CompileError> {
     let lower = source.get("minimum").and_then(Value::as_i64);
     let upper = source.get("maximum").and_then(Value::as_i64);
     // A scalar enum is its own bound; its values were checked as integers.
@@ -408,8 +426,10 @@ fn integer_bounds(
         values.clone().min().zip(values.max())
     };
     // int32 bounds the value as tightly as the backend type does (#24).
+    let mut implied = false;
     let int32_range = || {
         (source.get("format").and_then(Value::as_str) == Some("int32")).then(|| {
+            implied = true;
             let range = (i64::from(i32::MIN), i64::from(i32::MAX));
             output.insert("minimum".into(), range.0.into());
             output.insert("maximum".into(), range.1.into());
@@ -459,7 +479,7 @@ fn integer_bounds(
         // The enforced integer range already implements the supported format.
         output.remove("format");
     }
-    Ok(())
+    Ok(implied)
 }
 
 fn number_bounds(
@@ -497,6 +517,34 @@ fn number_bounds(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn int32_as_the_only_bound_is_recorded_once_per_schema() {
+        let doc = json!({"components":{"schemas":{
+            "Count":{"type":"integer","format":"int32"}
+        }}});
+        let mut compiler = Compiler::new(&doc);
+        let schema = compiler
+            .compile(
+                &json!({"type":"object","additionalProperties":false,"properties":{
+                    "a":{"$ref":"#/components/schemas/Count"},
+                    "b":{"$ref":"#/components/schemas/Count"},
+                    "c":{"type":"integer","format":"int32"},
+                    "bounded":{"type":"integer","format":"int32","minimum":0,"maximum":9},
+                    "listed":{"type":"integer","format":"int32","enum":[1,2]},
+                    "wide":{"type":"integer","format":"int64","minimum":0,"maximum":5}
+                }}),
+                "/schema",
+            )
+            .unwrap();
+        // Enforcement is unchanged: the implied range still applies.
+        assert!(schema.valid(&json!({"a":2_147_483_647_i64})));
+        assert!(!schema.valid(&json!({"a":2_147_483_648_i64})));
+        assert_eq!(
+            compiler.into_implied_bounds(),
+            ["/components/schemas/Count", "/schema/properties/c"]
+        );
+    }
 
     #[test]
     fn integer_constraints_are_enforced_by_validator() {
