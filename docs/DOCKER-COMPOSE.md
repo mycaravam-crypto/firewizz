@@ -62,7 +62,9 @@ services:
       timeout: 1s
       retries: 12
       start_period: 5s
-    # Set mem_limit, cpus and pids_limit from M5 measurements; values are pending.
+    # Peak RSS stays under 96 MiB at 32 concurrent maximum-size bodies (M5,
+    # docs/decisions/m5-budgets.md); connection and body limits are fixed.
+    mem_limit: 128m
 
   api:
     networks: [protected]

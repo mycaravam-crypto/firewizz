@@ -15,6 +15,8 @@ services:
     security_opt: [no-new-privileges:true]
     init: true
     stop_grace_period: 15s
+    # The M5 memory budget (docs/decisions/m5-budgets.md).
+    mem_limit: 128m
     healthcheck:
       test: ["CMD", "firewizz", "health"]
       interval: 5s
