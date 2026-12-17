@@ -300,9 +300,8 @@ impl Parameters {
     pub(crate) fn cookie_names(&self) -> Vec<String> {
         self.0
             .iter()
-            .filter_map(|parameter| {
-                matches!(&parameter.location, Location::Cookie).then(|| parameter.name.clone())
-            })
+            .filter(|parameter| matches!(&parameter.location, Location::Cookie))
+            .map(|parameter| parameter.name.clone())
             .collect()
     }
 
@@ -350,7 +349,8 @@ impl Parameters {
             };
             match value {
                 Some(value)
-                    if (!matches!(&parameter.location, Location::Header(_)) && !unreserved(value))
+                    if (!matches!(&parameter.location, Location::Header(_))
+                        && !unreserved(value))
                         || (matches!(&parameter.location, Location::Header(_))
                             && !visible_ascii(value))
                         || !parameter.schema.scalar(value) =>
@@ -464,7 +464,7 @@ mod tests {
         let doc = json!({});
         let value = json!([
             {"name":"session","in":"cookie","required":true,"schema":{"type":"string","maxLength":16}},
-            {"name":"theme","in":"cookie","schema":{"type":"string","enum":["dark","light"]}}
+            {"name":"theme","in":"cookie","schema":{"type":"string","maxLength":5,"enum":["dark","light"]}}
         ]);
         let params = Parameters::compile(
             &mut Compiler::new(&doc),
@@ -474,7 +474,10 @@ mod tests {
         .unwrap();
         assert_eq!(params.cookie_names(), vec!["session", "theme"]);
         let mut headers = HeaderMap::new();
-        headers.insert("cookie", "session=abc; theme=dark; tracking=x".parse().unwrap());
+        headers.insert(
+            "cookie",
+            "session=abc; theme=dark; tracking=x".parse().unwrap(),
+        );
         assert!(params.valid("/items", None, &headers));
         headers.insert("cookie", "session=abc; theme=blue".parse().unwrap());
         assert!(!params.valid("/items", None, &headers));

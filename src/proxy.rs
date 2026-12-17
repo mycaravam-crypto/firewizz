@@ -430,11 +430,17 @@ fn filter_cookies(headers: &mut HeaderMap, allowed: &[String]) {
         headers.remove("cookie");
         return;
     };
-    let kept: Vec<_> = value.split(';').filter_map(|pair| {
-        let pair = pair.strip_prefix(' ').unwrap_or(pair);
-        let (name, _) = pair.split_once('=')?;
-        allowed.iter().any(|allowed| allowed == name).then_some(pair)
-    }).collect();
+    let kept: Vec<_> = value
+        .split(';')
+        .filter_map(|pair| {
+            let pair = pair.strip_prefix(' ').unwrap_or(pair);
+            let (name, _) = pair.split_once('=')?;
+            allowed
+                .iter()
+                .any(|allowed| allowed == name)
+                .then_some(pair)
+        })
+        .collect();
     if kept.is_empty() {
         headers.remove("cookie");
     } else if let Ok(value) = HeaderValue::from_str(&kept.join("; ")) {

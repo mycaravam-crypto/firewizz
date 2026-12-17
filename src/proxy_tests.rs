@@ -16,7 +16,10 @@ use tokio::task::JoinHandle;
 #[test]
 fn enforce_cookie_filter_keeps_only_declared_names() {
     let mut headers = HeaderMap::new();
-    headers.insert("cookie", "session=abc; tracking=xyz; theme=dark".parse().unwrap());
+    headers.insert(
+        "cookie",
+        "session=abc; tracking=xyz; theme=dark".parse().unwrap(),
+    );
     filter_cookies(&mut headers, &["session".to_owned(), "theme".to_owned()]);
     assert_eq!(headers.get("cookie").unwrap(), "session=abc; theme=dark");
     filter_cookies(&mut headers, &[]);
@@ -306,7 +309,10 @@ fn json_post(body: &str) -> Vec<u8> {
 async fn cookie_forwarding_is_operation_allowlisted_only_in_enforce_mode() {
     for (mode, expected) in [
         (Mode::Enforce, "session=abc"),
-        (Mode::Observe, "session=abc; refreshToken=secret; tracking=xyz"),
+        (
+            Mode::Observe,
+            "session=abc; refreshToken=secret; tracking=xyz",
+        ),
     ] {
         let backend = Backend::start().await;
         let proxy = Running::start_with(
@@ -314,12 +320,12 @@ async fn cookie_forwarding_is_operation_allowlisted_only_in_enforce_mode() {
             backend.address,
             mode,
             Limits::default(),
-        ).await;
+        )
+        .await;
         let request = b"GET /cookies HTTP/1.1\r\nHost: public.test\r\nCookie: session=abc; refreshToken=secret; tracking=xyz\r\n\r\n";
         assert_status(&exchange(proxy.address, request).await, 200);
-        let requests = backend.requests.lock().unwrap();
-        assert_eq!(requests[0].headers["cookie"], expected);
-        drop(requests);
+        let forwarded = backend.requests.lock().unwrap()[0].headers["cookie"].clone();
+        assert_eq!(forwarded, expected);
         proxy.stop().await;
     }
 }
