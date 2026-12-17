@@ -37,10 +37,24 @@ jobs:
         run: rustup toolchain install
       - name: Validate tag
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$TAG does not point to a commit on main"
             exit 1
+          fi
+          # A release created together with the tag in the GitHub web interface
+          # has no assets yet: the workflow fills it in. A release with assets
+          # is published and immutable. Checked before anything is built or pushed.
+          if assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length' 2>/dev/null)"; then
+            if [[ "$assets" != 0 ]]; then
+              echo "::error::release $TAG is already published with $assets assets"
+              exit 1
+            fi
+            echo "existing_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "existing_release=false" >> "$GITHUB_OUTPUT"
           fi
           version="$(bash tools/release-version.sh "$TAG")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -111,32 +125,46 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          EXISTING_RELEASE: ${{ steps.version.outputs.existing_release }}
           IMAGE_REFERENCE: ${{ steps.push.outputs.reference }}
         run: |
-          flags=()
-          if [[ "$PRERELEASE" == true ]]; then
-            flags+=(--prerelease)
+          notes="$RUNNER_TEMP/release-notes.md"
+          # Keep notes written in the web interface, then add generated notes
+          # and the immutable image digest.
+          if [[ "$EXISTING_RELEASE" == true ]]; then
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$notes"
+            echo >> "$notes"
+          else
+            : > "$notes"
           fi
-          # Generate notes first, then append the immutable image digest.
           gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
-            -f tag_name="$TAG" --jq .body > "$RUNNER_TEMP/release-notes.md"
-          {
-            echo
-            echo "Container image: `$IMAGE_REFERENCE`"
-          } >> "$RUNNER_TEMP/release-notes.md"
-          # Fails if the release already exists: published versions are immutable.
-          gh release create "$TAG" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --title "Firewizz $VERSION" \
-            --notes-file "$RUNNER_TEMP/release-notes.md" \
-            "${flags[@]}"
+            -f tag_name="$TAG" --jq .body >> "$notes"
+          printf '\nContainer image: `%s`\n' "$IMAGE_REFERENCE" >> "$notes"
+          if [[ "$EXISTING_RELEASE" == true ]]; then
+            # Refuses to replace an asset, so a release that gained assets in
+            # the meantime is not overwritten.
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "Firewizz $VERSION" \
+              --notes-file "$notes" \
+              --prerelease="$PRERELEASE" \
+              --draft=false
+          else
+            # Fails if the release appeared in the meantime: published
+            # versions are immutable.
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "Firewizz $VERSION" \
+              --notes-file "$notes" \
+              --prerelease="$PRERELEASE"
+          fi
           {
             echo "### Firewizz $VERSION"
             echo
             echo "Pre-release: $PRERELEASE"
             echo
-            echo "Image: `$IMAGE_REFERENCE`"
+            printf 'Image: `%s`\n' "$IMAGE_REFERENCE"
             echo
             echo '```'
             cat dist/SHA256SUMS
