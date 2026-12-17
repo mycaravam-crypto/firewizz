@@ -48,3 +48,22 @@ paths:
                 text: {type: string, maxLength: 65536}
       responses:
         "200": {description: ok}
+  /archives:
+    put:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [chunks]
+              properties:
+                # Strings are capped at 65,536 characters, so the largest body
+                # is an array of them; the body limit falls back to 1 MiB.
+                chunks:
+                  type: array
+                  maxItems: 16
+                  items: {type: string, maxLength: 65536}
+      responses:
+        "200": {description: ok}
