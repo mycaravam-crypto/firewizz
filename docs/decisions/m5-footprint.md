@@ -53,7 +53,7 @@ A purpose-built validator for the profile's small keyword set (`type`, bounds, `
 1. Keep jsonschema for now; reconsider only with an explicit decision on rule 7.
 2. Decide `opt-level = "s"` from the M5 end-to-end benchmark. The policy cost per request stays in the microsecond range, so it is likely acceptable for a network proxy, but that must be measured.
 3. Decided in #3: keep unwinding (per-connection isolation, proven by a loopback test) and forgo the 7% that `panic = "abort"` would save.
-4. Add a CI size guard once the budget is set, so regressions are caught at review time.
+4. Done: the budget (8,000,000 bytes) and the CI guard are in [m5-budgets.md](m5-budgets.md).
 
 ## Reproduce
 
